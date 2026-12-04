@@ -1,0 +1,9 @@
+[package]
+name = "usagetime-common"
+description = "Shared wire types for UsageTime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true

@@ -1,0 +1,15 @@
+[Unit]
+Description=UsageTime server (dashboard and API)
+
+[Service]
+ExecStart=%h/.local/bin/usagetime-server
+# Optional KEY=value file for the settings below and USAGETIME_AI_* (model API key).
+EnvironmentFile=-%h/.config/usagetime/server.env
+# To accept other devices, uncomment and choose a token:
+# Environment=USAGETIME_BIND=0.0.0.0:7878
+# Environment=USAGETIME_TOKEN=change-me
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

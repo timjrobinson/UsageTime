@@ -1,0 +1,206 @@
+# UsageTime
+
+An open-source application tracking app that shows you where you spend your time,
+built so that AI agents can read your day as easily as you can.
+
+- **`usagetime-client`** sits in the system tray, notices which window is
+  focused and when you are away from the keyboard, and reports it.
+- **`usagetime-server`** stores everything in one SQLite file, merges all your
+  devices into a single timeline, serves the dashboards, and exposes a JSON /
+  Markdown / MCP API.
+
+Both are small Rust binaries. Run them on one machine to keep everything local,
+or point several clients at one server.
+
+## Quick start
+
+Requires Rust and Node.js (Node only to build the web UI, which is then
+embedded in the server binary).
+
+```sh
+make install        # builds, installs to ~/.local/bin, adds systemd user units
+systemctl --user daemon-reload
+systemctl --user enable --now usagetime-server usagetime-client
+```
+
+Open <http://127.0.0.1:7878>. Or run them by hand:
+
+```sh
+make build
+target/release/usagetime-server &
+target/release/usagetime-client
+```
+
+To look around with sample data first: `make demo`, then open
+<http://127.0.0.1:7879>.
+
+## The client
+
+Left-click the tray icon to open the dashboard; right-click for **Stop/Start
+tracking**, **Track private windows**, **Open dashboard**, **Settings…** and
+**Quit**. The icon is green
+while tracking, amber while you are away, grey when stopped.
+
+Settings live in `~/.config/usagetime/client.toml` (created on first run, and
+re-read automatically when saved):
+
+```toml
+server_url = "http://127.0.0.1:7878"   # where to send data
+token = ""                             # only if the server uses --token
+device_name = "desktop"                # shown in the dashboard
+idle_timeout_secs = 180                # no input for this long = away
+flush_interval_secs = 30               # how often the open window is re-sent
+track_incognito = false                # record private browser windows?
+hide_titles_containing = []            # e.g. ["bank"]: title becomes "(hidden)"
+ignore_apps = []                       # e.g. ["keepassxc"]
+```
+
+**Private windows are not recorded** unless you turn `track_incognito` on
+(here or in the tray menu): time in them is a gap in the timeline, exactly as
+if tracking were stopped. Firefox and Edge label every private window, so they
+are always recognised. Chrome and other Chromium browsers only say so on the
+"New Incognito Tab" page; a window that has shown that page is treated as
+private until it closes. One opened straight onto a page (*Open link in
+incognito window*) is therefore not recognised until a new tab is opened in it,
+nor is one that was already open when the client started. Only English browser
+titles are recognised.
+
+How it stays cheap: it never polls. The compositor pushes focus and idle
+changes over Wayland, and the process sleeps until one arrives or a flush
+timer fires — about 8 MB of memory and no measurable CPU while you work. Each
+change is sent a few seconds after it happens, so the dashboard is live. If the
+server is unreachable, activity is buffered on disk and sent later. Time while
+the machine is suspended is not counted, and the idle timeout itself is
+back-dated so it counts as away rather than as time in the last window.
+
+**Supported today:** Linux on Wayland compositors that implement
+`wlr-foreign-toplevel-management` and `ext-idle-notify` — Hyprland, Sway, niri,
+river, labwc, Wayfire, COSMIC. GNOME, KDE, X11, Windows, macOS and phones do not
+have a client yet; the protocol they need to speak is one small JSON POST (see
+[docs/API.md](docs/API.md#writing-a-client)).
+
+## Several devices
+
+Start the server so other machines can reach it, with a token:
+
+```sh
+usagetime-server --bind 0.0.0.0:7878 --token "$(openssl rand -hex 16)"
+```
+
+On each device set `server_url` and `token` in the client settings. Every
+device gets its own lane on the day timeline, and they are baked into one
+combined lane: where devices overlap, being active anywhere beats being away
+somewhere else, and the device whose window you focused most recently wins.
+
+The server speaks plain HTTP. Across untrusted networks, put it behind a VPN
+(WireGuard, Tailscale) or a TLS reverse proxy.
+
+## Scoring productivity
+
+Today's page is live: it redraws as soon as any device reports, usually within
+a few seconds of you switching windows. **Just now** under the timeline lists
+what you were doing most recently so you can score it on the spot, and **Last
+hour** zooms the timeline to match.
+
+Every activity has a score from **−2** (very distracting) to **+2** (very
+productive). The day timeline is coloured red → green by score, with hatching
+where you were away.
+
+You never score single moments. Click a block on the timeline, or any score
+chip in the tables, and choose what the score applies to:
+
+- everything in that app,
+- windows of that app whose title contains some text (the dialog suggests the
+  site or project part of the title), or
+- only that exact window title.
+
+That becomes a rule, and it immediately re-scores all matching activity in the
+past and applies to everything from then on. The most specific rule wins, which
+is how the same site can count differently per browser:
+
+| App | Title contains | Score |
+|---|---|---|
+| google-chrome | YouTube | +2 |
+| firefox | YouTube | −2 |
+| firefox | *(any)* | +1 |
+
+The **Classify** page lists whatever still has no score, most time first.
+
+### Automatic classification (optional)
+
+In **Settings → Automatic classification** you can let a language model score
+what your rules do not cover. It is given your rules as examples and a short
+description of your work, and its suggestions are marked as such; your own
+rules always override them. Use the Claude API, or any OpenAI-compatible
+endpoint — including a local model through Ollama or LM Studio, in which case
+nothing leaves your machine. Only app names and window titles are sent.
+
+A custom endpoint that needs a key takes it in the same form. To keep the key
+out of the database, set the connection in the server's environment instead; it
+then takes precedence over the Settings page:
+
+```sh
+USAGETIME_AI_BASE_URL=http://10.0.0.2:4090/v1   # OpenAI-compatible API root
+USAGETIME_AI_API_KEY=...                        # sent as "Authorization: Bearer"
+USAGETIME_AI_MODEL=my-model
+USAGETIME_AI_ENABLED=true
+```
+
+The bundled systemd unit reads these from `~/.config/usagetime/server.env`.
+
+## For agents
+
+Point an agent at the MCP endpoint:
+
+```sh
+claude mcp add --transport http usagetime http://127.0.0.1:7878/mcp
+```
+
+or fetch a Markdown report written for a model's context:
+
+```sh
+curl "http://127.0.0.1:7878/api/v1/brief?date=yesterday"   # one day
+curl "http://127.0.0.1:7878/api/v1/brief?days=7"           # a week
+```
+
+Everything the dashboard shows is also available as JSON. See
+[docs/API.md](docs/API.md).
+
+## Privacy
+
+Window titles can be sensitive. Data goes only to the server you configure and
+stays in `~/.local/share/usagetime/usagetime.db`. The client skips private
+browser windows, and can hide titles by keyword and ignore apps entirely. If you bind the server to anything other than
+`127.0.0.1`, set a token.
+
+## Limitations
+
+- Browsers are told apart by app, and pages by window title. There is no URL
+  capture, so two profiles of the *same* browser cannot be distinguished unless
+  their titles differ. A browser extension client would fix this.
+- The client only watches the focused window, so audio or video playing in the
+  background is not attributed to anything.
+
+## Development
+
+```
+crates/common   wire types shared by client and server
+crates/client   tracker and privacy rules (platform independent) + Linux/Wayland backend + tray
+crates/server   SQLite storage, settings, rules, timeline merging, API, MCP, AI classifier
+web/            dashboard (TypeScript + Preact + Vite), embedded into the server
+docs/API.md     HTTP and MCP reference
+```
+
+```sh
+make test                         # Rust tests + TypeScript type check
+cd web && npm run dev             # UI with hot reload, proxies to :7878
+node scripts/seed-demo.mjs URL    # fill a (throwaway) server with sample data
+```
+
+A new platform client only needs to implement what `crates/client/src/linux`
+does: describe the focused window to `privacy::apply` and pass the result, with
+the idle state, to the `Tracker`, which handles span merging and buffering.
+
+## License
+
+MIT
