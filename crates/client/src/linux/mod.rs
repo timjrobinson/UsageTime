@@ -1,21 +1,23 @@
-//! Linux client: Wayland window/idle watcher, tray icon and upload loop.
+//! Linux client: Wayland or X11 window/idle watcher, tray icon and upload loop.
 //!
 //! Everything is event driven. The process sleeps in one `poll()` until the
-//! compositor reports a focus/idle change, the tray is clicked, or a flush
+//! display server reports a focus/idle change, the tray is clicked, or a flush
 //! timer fires. Activity is sent a moment after each change, so the dashboard
 //! is live, and every `flush_interval_secs` to keep the open span growing.
 
 mod tray;
 mod wayland;
+mod x11;
 
 use crate::Args;
 use crate::config::{self, Config};
-use crate::privacy;
+use crate::privacy::{self, Window};
 use crate::tracker::Tracker;
 use calloop::channel::{self, Channel, Sender};
+use calloop::generic::Generic;
 use calloop::signals::{Signal, Signals};
 use calloop::timer::{TimeoutAction, Timer};
-use calloop::{EventLoop, LoopHandle, LoopSignal};
+use calloop::{EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -38,13 +40,43 @@ enum Exit {
     Restart,
 }
 
+/// Where focus and idle changes come from.
+pub enum Watcher {
+    Wayland(wayland::State),
+    X11(x11::State),
+}
+
+impl Watcher {
+    /// The focused window, if any.
+    fn focused(&self) -> Option<Window<'_>> {
+        match self {
+            Watcher::Wayland(s) => s.focused(),
+            Watcher::X11(s) => s.focused(),
+        }
+    }
+
+    fn take_focus_change(&mut self) -> bool {
+        match self {
+            Watcher::Wayland(s) => s.take_focus_change(),
+            Watcher::X11(s) => s.take_focus_change(),
+        }
+    }
+
+    fn take_idle_change(&mut self) -> Option<bool> {
+        match self {
+            Watcher::Wayland(s) => s.take_idle_change(),
+            Watcher::X11(s) => s.take_idle_change(),
+        }
+    }
+}
+
 pub struct App {
     cfg: Config,
     cfg_path: PathBuf,
     cfg_mtime: Option<SystemTime>,
     device: DeviceInfo,
     tracker: Tracker,
-    wl: wayland::State,
+    watcher: Watcher,
     upload_tx: mpsc::Sender<IngestRequest>,
     in_flight: bool,
     /// A flush is already scheduled for the latest change.
@@ -79,8 +111,23 @@ pub fn run(args: Args) -> Result<(), String> {
         .insert_source(signals, |_, _, app| app.quit(Exit::Quit))
         .map_err(|e| format!("signals: {e}"))?;
 
-    let (wl, source) = wayland::connect(cfg.idle_timeout_secs)?;
-    source.insert(handle.clone()).map_err(|e| format!("wayland source: {e}"))?;
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    let watcher = if wayland || std::env::var_os("DISPLAY").is_none() {
+        let (wl, source) = wayland::connect(cfg.idle_timeout_secs)?;
+        source.insert(handle.clone()).map_err(|e| format!("wayland source: {e}"))?;
+        Watcher::Wayland(wl)
+    } else {
+        let (x, fd) = x11::connect(cfg.idle_timeout_secs)?;
+        handle
+            .insert_source(Generic::new(fd, Interest::READ, Mode::Level), |_, _, app| {
+                if let Watcher::X11(x) = &mut app.watcher {
+                    x.dispatch().map_err(std::io::Error::other)?;
+                }
+                Ok(PostAction::Continue)
+            })
+            .map_err(|e| format!("x11 source: {e}"))?;
+        Watcher::X11(x)
+    };
 
     // Tray clicks and upload results arrive on this channel.
     let (tx, rx): (Sender<Msg>, Channel<Msg>) = channel::channel();
@@ -121,7 +168,7 @@ pub fn run(args: Args) -> Result<(), String> {
         cfg,
         device,
         tracker,
-        wl,
+        watcher,
         upload_tx,
         in_flight: false,
         flush_soon: false,
@@ -145,7 +192,7 @@ pub fn run(args: Args) -> Result<(), String> {
     let res = event_loop.run(None, &mut app, |app| app.sync());
     app.shutdown();
     if let Err(e) = res {
-        return Err(format!("lost connection to the compositor: {e}"));
+        return Err(format!("lost connection to the display server: {e}"));
     }
     if app.exit == Exit::Restart {
         use std::os::unix::process::CommandExt;
@@ -158,11 +205,11 @@ pub fn run(args: Args) -> Result<(), String> {
 }
 
 impl App {
-    /// Runs after every batch of events: push what the compositor told us into the tracker.
+    /// Runs after every batch of events: push what the display server told us into the tracker.
     fn sync(&mut self) {
         let now = now_ms();
         let mut changed = false;
-        if let Some(idle) = self.wl.take_idle_change() {
+        if let Some(idle) = self.watcher.take_idle_change() {
             if idle {
                 self.tracker.set_idle(now - self.cfg.idle_timeout_secs as i64 * 1000);
             } else {
@@ -171,7 +218,7 @@ impl App {
             self.update_tray();
             changed = true;
         }
-        if self.wl.take_focus_change() {
+        if self.watcher.take_focus_change() {
             changed |= self.refocus(now);
         }
         if changed {
@@ -181,7 +228,7 @@ impl App {
 
     /// Tell the tracker what is focused, after the privacy settings had their say.
     fn refocus(&mut self, now: i64) -> bool {
-        let focus = self.wl.focused().and_then(|w| privacy::apply(&self.cfg, w));
+        let focus = self.watcher.focused().and_then(|w| privacy::apply(&self.cfg, w));
         self.tracker.set_focus(now, focus)
     }
 

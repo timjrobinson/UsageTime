@@ -6,7 +6,7 @@
 //!
 //! Both are push based, so the client uses no CPU while nothing changes.
 
-use super::App;
+use super::{App, Watcher};
 use crate::privacy::{self, Window};
 use calloop_wayland_source::WaylandSource;
 use std::collections::HashMap;
@@ -59,7 +59,7 @@ impl State {
 
 pub fn connect(idle_timeout_secs: u64) -> Result<(State, WaylandSource<App>), String> {
     let conn = Connection::connect_to_env()
-        .map_err(|e| format!("cannot connect to a Wayland compositor ({e}); X11 sessions are not supported yet"))?;
+        .map_err(|e| format!("cannot connect to a Wayland compositor ({e}), and DISPLAY is not set for X11"))?;
     let (globals, queue) = registry_queue_init::<App>(&conn).map_err(|e| format!("wayland registry: {e}"))?;
     let qh = queue.handle();
 
@@ -93,9 +93,10 @@ impl Dispatch<ext_idle_notifier_v1::ExtIdleNotifierV1, ()> for App {
 
 impl Dispatch<ext_idle_notification_v1::ExtIdleNotificationV1, ()> for App {
     fn event(app: &mut Self, _: &ext_idle_notification_v1::ExtIdleNotificationV1, event: ext_idle_notification_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        let Watcher::Wayland(wl) = &mut app.watcher else { return };
         match event {
-            ext_idle_notification_v1::Event::Idled => app.wl.idle_changed = Some(true),
-            ext_idle_notification_v1::Event::Resumed => app.wl.idle_changed = Some(false),
+            ext_idle_notification_v1::Event::Idled => wl.idle_changed = Some(true),
+            ext_idle_notification_v1::Event::Resumed => wl.idle_changed = Some(false),
             _ => {}
         }
     }
@@ -103,8 +104,10 @@ impl Dispatch<ext_idle_notification_v1::ExtIdleNotificationV1, ()> for App {
 
 impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for App {
     fn event(app: &mut Self, _: &ZwlrForeignToplevelManagerV1, event: zwlr_foreign_toplevel_manager_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let zwlr_foreign_toplevel_manager_v1::Event::Toplevel { toplevel } = event {
-            app.wl.toplevels.insert(toplevel.id(), Toplevel::default());
+        if let zwlr_foreign_toplevel_manager_v1::Event::Toplevel { toplevel } = event
+            && let Watcher::Wayland(wl) = &mut app.watcher
+        {
+            wl.toplevels.insert(toplevel.id(), Toplevel::default());
         }
     }
 
@@ -116,7 +119,7 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for App {
 impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for App {
     fn event(app: &mut Self, handle: &ZwlrForeignToplevelHandleV1, event: zwlr_foreign_toplevel_handle_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         use zwlr_foreign_toplevel_handle_v1::Event;
-        let wl = &mut app.wl;
+        let Watcher::Wayland(wl) = &mut app.watcher else { return };
         let id = handle.id();
         match event {
             Event::Title { title } => {

@@ -66,7 +66,7 @@ nor is one that was already open when the client started. Only English browser
 titles are recognised.
 
 How it stays cheap: it never polls. The compositor pushes focus and idle
-changes over Wayland, and the process sleeps until one arrives or a flush
+changes over Wayland (or X11), and the process sleeps until one arrives or a flush
 timer fires — about 8 MB of memory and no measurable CPU while you work. Each
 change is sent a few seconds after it happens, so the dashboard is live. If the
 server is unreachable, activity is buffered on disk and sent later. Time while
@@ -75,8 +75,10 @@ back-dated so it counts as away rather than as time in the last window.
 
 **Supported today:** Linux on Wayland compositors that implement
 `wlr-foreign-toplevel-management` and `ext-idle-notify` — Hyprland, Sway, niri,
-river, labwc, Wayfire, COSMIC. GNOME, KDE, X11, Windows, macOS and phones do not
-have a client yet; the protocol they need to speak is one small JSON POST (see
+river, labwc, Wayfire, COSMIC — and Linux on X11 with any EWMH window manager
+(i3, Openbox, Xfce, GNOME and KDE X11 sessions, ...), where the client is used
+automatically when `WAYLAND_DISPLAY` is not set. GNOME and KDE on Wayland,
+Windows, macOS and phones do not have a client yet; the protocol they need to speak is one small JSON POST (see
 [docs/API.md](docs/API.md#writing-a-client)).
 
 ## Several devices
@@ -185,7 +187,7 @@ browser windows, and can hide titles by keyword and ignore apps entirely. If you
 
 ```
 crates/common   wire types shared by client and server
-crates/client   tracker and privacy rules (platform independent) + Linux/Wayland backend + tray
+crates/client   tracker and privacy rules (platform independent) + Linux Wayland/X11 backends + tray
 crates/server   SQLite storage, settings, rules, timeline merging, API, MCP, AI classifier
 web/            dashboard (TypeScript + Preact + Vite), embedded into the server
 docs/API.md     HTTP and MCP reference
