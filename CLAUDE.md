@@ -19,10 +19,12 @@ crates/client   usagetime-client
   src/tracker.rs    platform independent: focus/idle/pause facts -> spans to upload
   src/privacy.rs    platform independent: private windows, hidden titles, ignored apps
   src/config.rs     ~/.config/usagetime/client.toml
+  src/session.rs    platform independent: what a backend's event loop drives (track, upload, tray actions, restart)
   src/net.rs        platform independent: upload (checks it is a UsageTime server first), stats URL
   src/configure.rs  platform independent: the "Configure…" page, served on loopback to the browser
   src/tray.rs       platform independent: what the tray menu offers, the icon's pixels
   src/linux/        event loop (mod.rs), Wayland and X11 backends, tray (sni.rs, and xembed.rs for i3bar and the like)
+  src/macos/        AppKit run loop, menu bar item, Accessibility window watcher (objc2 crates, macOS only)
 crates/server   usagetime-server
   src/db.rs         SQLite schema and all queries
   src/rules.rs      rule matching and specificity order
@@ -41,6 +43,7 @@ android/        phone app: Java, Gradle, no dependencies beyond the platform (ju
     MainActivity.java settings, status, Stats
 scripts/seed-demo.mjs   fills a throwaway server with sample data
 contrib/systemd/        user units installed by `make install`
+contrib/macos/          app bundle Info.plist and LaunchAgent installed by `make install-macos`
 ```
 
 ## Commands
@@ -51,6 +54,7 @@ make build                 # web UI (npm ci && npm run build), then cargo build 
 make demo                  # throwaway server on :7879 with sample data
 cargo test -p usagetime-server timeline    # one crate / one module's tests
 make android               # unit tests + debug APK; needs JAVA_HOME (a JDK) and ANDROID_HOME
+make install-macos         # on a Mac: build the client, install it as a menu bar app started at login
 cd web && npm run dev      # dashboard with hot reload, proxies /api and /mcp to :7878
 ```
 
@@ -88,9 +92,10 @@ so that plain `cargo build` works.
 ## Things to preserve
 
 - **The client never polls.** It sleeps in one `calloop` event loop until the
-  display server reports a change or a timer fires. The one exception is the
-  X11 input sampling timer, which exists because the X server's idle counter
-  is reset by games and video players. Do not add periodic work.
+  display server reports a change or a timer fires. The exceptions are the
+  input sampling timers: on X11, because the X server's idle counter is reset
+  by games and video players; on macOS, because nothing announces that the
+  time since the last input crossed the timeout. Do not add periodic work.
 - **Away detection uses real keyboard and mouse input**, not screen saver idle
   state, on both backends, so that idle inhibitors do not count as presence.
 - **Privacy defaults.** Private browser windows are not recorded unless
@@ -116,10 +121,11 @@ the stored span (`Timeline.Result.cursor`).
 
 ## Adding a platform client
 
-Inside this crate, a backend does what `crates/client/src/linux` does: describe
-the focused window to `privacy::apply` and pass the result, with the idle
-state, to `Tracker`, which handles span merging, back-dating of idle time and
-buffering. A client written elsewhere only needs the ingest request described
+Inside this crate, a backend does what `crates/client/src/linux` and
+`crates/client/src/macos` do: own the event loop, and hand the focused window
+and the idle state to `Session`, which applies `privacy::apply`, drives
+`Tracker` (span merging, back-dating of idle time, buffering), uploads, and
+acts on the tray menu. A client written elsewhere only needs the ingest request described
 in `docs/API.md`.
 
 ## Testing
@@ -129,7 +135,11 @@ that is easy to get subtly wrong: the tracker, rule specificity, timeline
 merging, settings overrides. Add a test there when changing that behaviour.
 The Wayland and X11 backends and the tray have no automated tests; say so
 rather than claiming they were verified if you could not run them in a
-session. The same goes for the Android app beyond `Timeline`: its unit tests
+session. The macOS backend cannot be built on Linux; it can only be
+type-checked there with `cargo check --target aarch64-apple-darwin` (the
+`ring` build script then needs a stand-in C compiler: point
+`CC_aarch64_apple_darwin` at a script that writes an empty output file), which
+says nothing about whether it runs. The same goes for the Android app beyond `Timeline`: its unit tests
 run on the JVM (`make android`), everything else needs a phone or emulator.
 
 Never point `scripts/seed-demo.mjs` or experiments at the real database

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Starts the client at login. `make install-macos` fills in @HOME@. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>org.usagetime.client</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>@HOME@/Applications/UsageTime.app/Contents/MacOS/usagetime-client</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <!-- Started again if it crashes, not after Quit from the menu. -->
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>StandardErrorPath</key>
+    <string>@HOME@/Library/Logs/usagetime-client.log</string>
+</dict>
+</plist>

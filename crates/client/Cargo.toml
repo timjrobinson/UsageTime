@@ -20,3 +20,18 @@ x11rb = { version = "0.13", features = ["sync", "xinput"] }
 calloop = { version = "0.14", features = ["signals"] }
 calloop-wayland-source = "0.4"
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+
+# Only the parts of each framework that are used, to keep the build small.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std", "block2", "NSDictionary", "NSNotification", "NSObject", "NSOperation", "NSString", "NSTimer", "NSDate", "NSValue",
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "libc", "objc2-core-foundation", "NSApplication", "NSButton", "NSControl", "NSImage", "NSMenu", "NSMenuItem",
+    "NSResponder", "NSRunningApplication", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWorkspace",
+] }
+objc2-application-services = { version = "0.3", default-features = false, features = ["std", "libc", "HIServices", "AXError", "AXUIElement"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFDictionary", "CFRunLoop", "CFString"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes", "CGRemoteOperation"] }

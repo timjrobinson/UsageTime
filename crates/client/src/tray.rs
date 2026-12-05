@@ -63,7 +63,8 @@ impl State {
 
 /// Draw the icon: a clock face tinted by status, or a pause symbol when
 /// stopped. Returns `size * size` pixels of straight (not premultiplied)
-/// alpha, red, green, blue.
+/// alpha, red, green, blue. (macOS uses system symbols instead.)
+#[cfg(target_os = "linux")]
 pub fn icon_argb(status: Status, size: i32) -> Vec<u8> {
     let (r, g, b) = match status {
         Status::Tracking => (0x3e, 0xcf, 0x6e),
@@ -98,10 +99,12 @@ pub fn icon_argb(status: Status, size: i32) -> Vec<u8> {
     data
 }
 
+#[cfg(target_os = "linux")]
 fn coverage(distance: f32, half_width: f32) -> f32 {
     (half_width - distance + 0.5).clamp(0.0, 1.0)
 }
 
+#[cfg(target_os = "linux")]
 fn dist_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     let (dx, dy) = (bx - ax, by - ay);
     let len2 = dx * dx + dy * dy;

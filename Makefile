@@ -1,7 +1,7 @@
 PREFIX ?= $(HOME)/.local
 UNITS  ?= $(HOME)/.config/systemd/user
 
-.PHONY: build web release test install uninstall demo android
+.PHONY: build web release test install uninstall demo android install-macos uninstall-macos
 
 build: web release
 
@@ -44,3 +44,27 @@ android:
 	@echo
 	@echo "Built android/app/build/outputs/apk/debug/app-debug.apk"
 	@echo "Install it with: adb install -r android/app/build/outputs/apk/debug/app-debug.apk"
+
+# The macOS client, as a menu bar app that starts at login. Run on the Mac.
+# The server is not installed: point the client at one with Configure….
+MAC_APP   = $(HOME)/Applications/UsageTime.app
+MAC_AGENT = $(HOME)/Library/LaunchAgents/org.usagetime.client.plist
+
+install-macos:
+	cargo build --release -p usagetime-client
+	-launchctl bootout gui/$$(id -u)/org.usagetime.client 2>/dev/null
+	mkdir -p $(MAC_APP)/Contents/MacOS $(HOME)/Library/LaunchAgents $(HOME)/Library/Logs
+	cp target/release/usagetime-client $(MAC_APP)/Contents/MacOS/usagetime-client
+	cp contrib/macos/Info.plist $(MAC_APP)/Contents/Info.plist
+	codesign --force --sign - $(MAC_APP)
+	sed 's|@HOME@|$(HOME)|g' contrib/macos/org.usagetime.client.plist > $(MAC_AGENT)
+	launchctl bootstrap gui/$$(id -u) $(MAC_AGENT)
+	@echo
+	@echo "Installed and started: look for the clock in the menu bar."
+	@echo "Allow UsageTime under System Settings > Privacy & Security > Accessibility"
+	@echo "so it can read window titles, then choose Configure… from its menu."
+
+uninstall-macos:
+	-launchctl bootout gui/$$(id -u)/org.usagetime.client
+	rm -rf $(HOME)/Applications/UsageTime.app
+	rm -f $(MAC_AGENT)

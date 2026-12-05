@@ -2,14 +2,22 @@
 //! compact activity spans to a UsageTime server.
 
 mod config;
-mod configure;
-mod net;
 mod privacy;
 mod tracker;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod configure;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod net;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod session;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod tray;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 
 use std::path::PathBuf;
 
@@ -51,7 +59,12 @@ fn main() {
         die(&e);
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    if let Err(e) = macos::run(args) {
+        die(&e);
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = args;
         die("this platform does not have a window watcher yet; see README for the client protocol");

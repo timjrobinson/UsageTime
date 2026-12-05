@@ -115,11 +115,47 @@ than as time in the last window.
   X11 sessions of GNOME and KDE. The X11 backend is used automatically when
   `WAYLAND_DISPLAY` is not set.
 
+- **macOS** 11 and newer: see [macOS](#macos).
 - **Android** 10 and newer, with [its own app](#android).
 
 GNOME and KDE on Wayland, Windows and iOS do not have a client yet. The
 protocol one needs to speak is a single small JSON POST; see
 [Writing a client](docs/API.md#writing-a-client).
+
+### macOS
+
+The same client, as a menu bar app. On the Mac, with
+[Rust](https://rustup.rs) and the Xcode command line tools installed:
+
+```sh
+make install-macos    # builds, installs ~/Applications/UsageTime.app, starts it at login
+```
+
+A clock appears in the menu bar (filled while tracking, hollow while you are
+away, a pause sign when stopped) with the same menu as on Linux. Then:
+
+1. Allow **UsageTime** under *System Settings > Privacy & Security >
+   Accessibility*; macOS asks on first start. That is how the client reads
+   window titles. Until it is allowed only application names are recorded,
+   and private browser windows cannot be recognised, so they are not left
+   out.
+2. Choose **Configure…** from the menu and enter the server's address as the
+   Mac reaches it on your network, and its token.
+
+Away from that network the client buffers on disk and catches up when it is
+back, as described under [The client](#the-client). Settings are in
+`~/.config/usagetime/client.toml`, as on Linux; messages go to
+`~/Library/Logs/usagetime-client.log`. `make uninstall-macos` removes the app
+and its login item.
+
+Things to know: applications are reported by their name ("Safari", "Google
+Chrome"), not by a window class as on Linux, so a whole-app rule made for one
+does not cover the other. Private windows are recognised by the same titles as
+on Linux, which covers Firefox, Edge and the Chromium browsers but **not
+Safari**, whose private windows do not say so in their title: add Safari to
+`ignore_apps` if that matters to you. Away time is taken from real keyboard
+and mouse input, checked every few seconds. The app is signed ad hoc, so macOS
+asks for the Accessibility permission again after each rebuild.
 
 ### Android
 
@@ -263,7 +299,8 @@ to the model endpoint you chose.
 
 ```
 crates/common   wire types shared by client and server
-crates/client   tracker and privacy rules (platform independent) + Linux Wayland/X11 backends + tray
+crates/client   tracker and privacy rules (platform independent) + Linux Wayland/X11 and macOS backends + tray
+android/        the Android app
 crates/server   SQLite storage, settings, rules, timeline merging, API, MCP, AI classifier
 web/            dashboard (TypeScript + Preact + Vite), embedded into the server
 docs/API.md     HTTP and MCP reference
