@@ -1,0 +1,117 @@
+# UsageTime
+
+UsageTime is an open-source application tracking app that shows you where you
+spend your time. A client records the focused window and away time; a
+self-hosted server stores it, merges devices into one timeline, scores it with
+user-defined rules, and serves a web dashboard plus a JSON / Markdown / MCP API.
+MIT licensed.
+
+`README.md` is the user guide and `docs/API.md` the HTTP and MCP reference.
+Keep both in step with the code: any change to a setting, flag, endpoint, tray
+menu item or supported desktop needs the matching doc change in the same
+commit.
+
+## Layout
+
+```
+crates/common   wire types shared by client and server (Span, IngestRequest), title normalisation
+crates/client   usagetime-client
+  src/tracker.rs    platform independent: focus/idle/pause facts -> spans to upload
+  src/privacy.rs    platform independent: private windows, hidden titles, ignored apps
+  src/config.rs     ~/.config/usagetime/client.toml
+  src/linux/        event loop (mod.rs), Wayland and X11 backends, tray icon
+crates/server   usagetime-server
+  src/db.rs         SQLite schema and all queries
+  src/rules.rs      rule matching and specificity order
+  src/timeline.rs   merging device lanes, day and range statistics
+  src/api.rs        HTTP routes, auth, ingestion
+  src/brief.rs      Markdown reports
+  src/mcp.rs        MCP endpoint (stateless Streamable HTTP)
+  src/ai.rs         optional model classification of unscored activities
+  src/settings.rs   stored settings and USAGETIME_AI_* overrides
+web/            dashboard: TypeScript + Preact + Vite, no other runtime dependencies
+scripts/seed-demo.mjs   fills a throwaway server with sample data
+contrib/systemd/        user units installed by `make install`
+```
+
+## Commands
+
+```sh
+make test                  # cargo test --workspace, then tsc --noEmit in web/
+make build                 # web UI (npm ci && npm run build), then cargo build --release
+make demo                  # throwaway server on :7879 with sample data
+cargo test -p usagetime-server timeline    # one crate / one module's tests
+cd web && npm run dev      # dashboard with hot reload, proxies /api and /mcp to :7878
+```
+
+Run `make test` before calling a change done. There is no linter configured
+beyond `tsc`; match the formatting of the surrounding code.
+
+The dashboard is embedded into the server binary from `web/dist` at compile
+time (`rust-embed`). After changing anything under `web/`, run
+`npm run build` there and rebuild the server, or the binary serves the old UI.
+`crates/server/build.rs` writes a placeholder page when `web/dist` is missing
+so that plain `cargo build` works.
+
+## How it fits together
+
+- **Wire protocol.** Clients POST spans to `/api/v1/ingest`. A span is
+  identified by `(device id, start)`; re-sending it with a later `end` extends
+  it. The client relies on this to keep the open span live, so ingestion must
+  stay idempotent. Times are Unix milliseconds in UTC everywhere; days are cut
+  in a time zone only at query time.
+- **Activities.** The server stores one `activities` row per distinct
+  `(app, title)` and events point at it. Scores live on the activity, which is
+  why saving a rule re-scores all past time at once (`db::reclassify`).
+- **Rules.** The most specific rule wins: exact title, then title contains,
+  then whole app; app-scoped beats any-app; longer text beats shorter. The
+  order is defined in `rules::Matcher::new`.
+- **AI classification** only fills in activities no rule covers. A user's rule
+  always overrides it, and it must never overwrite a hand-given score.
+- **Merged timeline.** Where devices overlap, an active device beats an away
+  one, and the device whose window was focused most recently wins
+  (`timeline::merge`).
+- **Live dashboard.** Every write calls `AppState::changed()`, which wakes the
+  `/api/v1/changes` long poll. A new write path that skips it leaves open
+  dashboards stale.
+
+## Things to preserve
+
+- **The client never polls.** It sleeps in one `calloop` event loop until the
+  display server reports a change or a timer fires. The one exception is the
+  X11 input sampling timer, which exists because the X server's idle counter
+  is reset by games and video players. Do not add periodic work.
+- **Away detection uses real keyboard and mouse input**, not screen saver idle
+  state, on both backends, so that idle inhibitors do not count as presence.
+- **Privacy defaults.** Private browser windows are not recorded unless
+  `track_incognito` is on, and every focused window goes through
+  `privacy::apply` before the tracker sees it. A new backend must do the same.
+- **No telemetry and no network calls** other than client to its configured
+  server, and server to the model endpoint the user configured.
+- **Small dependency footprint.** Both binaries are meant to stay small; the
+  server uses bundled SQLite and needs no external services. Ask before adding
+  a dependency.
+- **Schema changes** have no migration framework: `db::SCHEMA` is
+  `CREATE TABLE IF NOT EXISTS`, so a new column needs an explicit, idempotent
+  `ALTER TABLE` for existing databases.
+
+## Adding a platform client
+
+Inside this crate, a backend does what `crates/client/src/linux` does: describe
+the focused window to `privacy::apply` and pass the result, with the idle
+state, to `Tracker`, which handles span merging, back-dating of idle time and
+buffering. A client written elsewhere only needs the ingest request described
+in `docs/API.md`.
+
+## Testing
+
+Unit tests sit next to the code in `#[cfg(test)]` modules and cover the logic
+that is easy to get subtly wrong: the tracker, rule specificity, timeline
+merging, settings overrides. Add a test there when changing that behaviour.
+The Wayland and X11 backends and the tray have no automated tests; say so
+rather than claiming they were verified if you could not run them in a
+session.
+
+Never point `scripts/seed-demo.mjs` or experiments at the real database
+(`~/.local/share/usagetime/usagetime.db`, port 7878). Use `--db` with a
+temporary file and another port, as `make demo` does.

@@ -1,21 +1,33 @@
 # UsageTime
 
-An open-source application tracking app that shows you where you spend your time,
-built so that AI agents can read your day as easily as you can.
+An open-source application tracking app that shows you where you spend your
+time. It records which window you have focused and when you are away, and turns
+that into a timeline of your day, totals per app, and a productivity score you
+define yourself. It is self-hosted: your data stays in one SQLite file on a
+machine you control, and AI agents can read your day as easily as you can.
+
+It has two parts, both small Rust binaries:
 
 - **`usagetime-client`** sits in the system tray, notices which window is
   focused and when you are away from the keyboard, and reports it.
-- **`usagetime-server`** stores everything in one SQLite file, merges all your
-  devices into a single timeline, serves the dashboards, and exposes a JSON /
-  Markdown / MCP API.
+- **`usagetime-server`** stores everything, merges all your devices into a
+  single timeline, serves the web dashboard, and exposes a JSON / Markdown /
+  MCP API.
 
-Both are small Rust binaries. Run them on one machine to keep everything local,
-or point several clients at one server.
+Run both on one machine to keep everything local, or point several clients at
+one server.
+
+**Platform support:** the server runs anywhere Rust does. The client currently
+runs on Linux only (most Wayland compositors, and X11); see
+[Supported desktops](#supported-desktops).
 
 ## Quick start
 
-Requires Rust and Node.js (Node only to build the web UI, which is then
-embedded in the server binary).
+You need a recent stable [Rust](https://rustup.rs) (`mise.toml` pins the
+version used in development), Node.js with npm (only to build the web
+dashboard, which is then embedded in the server binary) and `make`.
+
+Clone this repository, then from its directory:
 
 ```sh
 make install        # builds, installs to ~/.local/bin, adds systemd user units
@@ -23,7 +35,11 @@ systemctl --user daemon-reload
 systemctl --user enable --now usagetime-server usagetime-client
 ```
 
-Open <http://127.0.0.1:7878>. Or run them by hand:
+Open <http://127.0.0.1:7878>. A tray icon appears, and the **Day** page starts
+filling in within a few seconds of you switching windows. Both services start
+again on every login. `make uninstall` removes them; your data is left alone.
+
+To try it without installing anything, run the two binaries by hand:
 
 ```sh
 make build
@@ -31,15 +47,17 @@ target/release/usagetime-server &
 target/release/usagetime-client
 ```
 
-To look around with sample data first: `make demo`, then open
-<http://127.0.0.1:7879>.
+To look around with sample data before tracking anything of your own, run
+`make demo` and open <http://127.0.0.1:7879>. It starts a throwaway server that
+does not touch your real data.
 
 ## The client
 
 Left-click the tray icon to open the dashboard; right-click for **Stop/Start
 tracking**, **Track private windows**, **Open dashboard**, **Settings…** and
-**Quit**. The icon is green
-while tracking, amber while you are away, grey when stopped.
+**Quit**. The icon is green while tracking, amber while you are away, grey when
+stopped. Without a tray (or with `--no-tray`) the client still tracks; open the
+dashboard in a browser instead.
 
 Settings live in `~/.config/usagetime/client.toml` (created on first run, and
 re-read automatically when saved):
@@ -66,23 +84,28 @@ nor is one that was already open when the client started. Only English browser
 titles are recognised.
 
 How it stays cheap: it never polls. The compositor pushes focus and idle
-changes over Wayland (or X11), and the process sleeps until one arrives or a flush
-timer fires — about 8 MB of memory and no measurable CPU while you work. (On
-X11 it also checks for keyboard and mouse input every few seconds: the X
-server's own idle time is reset by games and video players that keep the
-screen on, so it cannot be trusted.) Each
-change is sent a few seconds after it happens, so the dashboard is live. If the
-server is unreachable, activity is buffered on disk and sent later. Time while
-the machine is suspended is not counted, and the idle timeout itself is
-back-dated so it counts as away rather than as time in the last window.
+changes over Wayland (or X11), and the process sleeps until one arrives or a
+flush timer fires — about 8 MB of memory and no measurable CPU while you work.
+(On X11 it also checks for keyboard and mouse input every few seconds: the X
+server's own idle time is reset by games and video players that keep the screen
+on, so it cannot be trusted.) Each change is sent a few seconds after it
+happens, so the dashboard is live. If the server is unreachable, activity is
+buffered on disk and sent later. Time while the machine is suspended is not
+counted, and the idle timeout itself is back-dated so it counts as away rather
+than as time in the last window.
 
-**Supported today:** Linux on Wayland compositors that implement
-`wlr-foreign-toplevel-management` and `ext-idle-notify` — Hyprland, Sway, niri,
-river, labwc, Wayfire, COSMIC — and Linux on X11 with any EWMH window manager
-(i3, Openbox, Xfce, GNOME and KDE X11 sessions, ...), where the client is used
-automatically when `WAYLAND_DISPLAY` is not set. GNOME and KDE on Wayland,
-Windows, macOS and phones do not have a client yet; the protocol they need to speak is one small JSON POST (see
-[docs/API.md](docs/API.md#writing-a-client)).
+### Supported desktops
+
+- **Linux on Wayland**, with compositors that implement
+  `wlr-foreign-toplevel-management` and `ext-idle-notify`: Hyprland, Sway,
+  niri, river, labwc, Wayfire, COSMIC.
+- **Linux on X11**, with any EWMH window manager: i3, Openbox, Xfce, and the
+  X11 sessions of GNOME and KDE. The X11 backend is used automatically when
+  `WAYLAND_DISPLAY` is not set.
+
+GNOME and KDE on Wayland, Windows, macOS and phones do not have a client yet.
+The protocol one needs to speak is a single small JSON POST; see
+[Writing a client](docs/API.md#writing-a-client).
 
 ## Several devices
 
@@ -93,7 +116,7 @@ usagetime-server --bind 0.0.0.0:7878 --token "$(openssl rand -hex 16)"
 ```
 
 On each device set `server_url` and `token` in the client settings. Every
-device gets its own lane on the day timeline, and they are baked into one
+device gets its own lane on the day timeline, and they are merged into one
 combined lane: where devices overlap, being active anywhere beats being away
 somewhere else, and the device whose window you focused most recently wins.
 
@@ -175,8 +198,10 @@ Everything the dashboard shows is also available as JSON. See
 
 Window titles can be sensitive. Data goes only to the server you configure and
 stays in `~/.local/share/usagetime/usagetime.db`. The client skips private
-browser windows, and can hide titles by keyword and ignore apps entirely. If you bind the server to anything other than
-`127.0.0.1`, set a token.
+browser windows, and can hide titles by keyword and ignore apps entirely. If
+you bind the server to anything other than `127.0.0.1`, set a token. With
+automatic classification turned on, app names and window titles are also sent
+to the model endpoint you chose.
 
 ## Limitations
 
@@ -202,10 +227,13 @@ cd web && npm run dev             # UI with hot reload, proxies to :7878
 node scripts/seed-demo.mjs URL    # fill a (throwaway) server with sample data
 ```
 
+[CLAUDE.md](CLAUDE.md) has notes for AI coding agents working on this
+repository.
+
 A new platform client only needs to implement what `crates/client/src/linux`
 does: describe the focused window to `privacy::apply` and pass the result, with
 the idle state, to the `Tracker`, which handles span merging and buffering.
 
 ## License
 
-MIT
+[MIT](LICENSE)
