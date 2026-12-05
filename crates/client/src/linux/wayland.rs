@@ -2,7 +2,8 @@
 //!
 //! * `wlr-foreign-toplevel-management` tells us which window is focused and its
 //!   title (Hyprland, Sway, niri, river, labwc, Wayfire, COSMIC, ...).
-//! * `ext-idle-notify` tells us when the user stops and resumes input.
+//! * `ext-idle-notify` tells us when the user stops and resumes input, whether
+//!   or not an app is inhibiting the screen from blanking.
 //!
 //! Both are push based, so the client uses no CPU while nothing changes.
 
@@ -65,7 +66,7 @@ pub fn connect(idle_timeout_secs: u64) -> Result<(State, WaylandSource<App>), St
 
     let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=1, ()).map_err(|e| format!("no wl_seat: {e}"))?;
     let notifier: ext_idle_notifier_v1::ExtIdleNotifierV1 = globals
-        .bind(&qh, 1..=1, ())
+        .bind(&qh, 1..=2, ())
         .map_err(|_| "this compositor does not support ext-idle-notify-v1, needed for AFK detection".to_string())?;
     let _manager: ZwlrForeignToplevelManagerV1 = globals.bind(&qh, 1..=3, ()).map_err(|_| {
         "this compositor does not support wlr-foreign-toplevel-management, needed to see the focused window \
@@ -74,7 +75,19 @@ pub fn connect(idle_timeout_secs: u64) -> Result<(State, WaylandSource<App>), St
     })?;
 
     let timeout_ms = (idle_timeout_secs * 1000).min(u32::MAX as u64) as u32;
-    let idle = notifier.get_idle_notification(timeout_ms, &seat, &qh, ());
+    // Idle must mean "no keyboard or mouse input", nothing else. The plain
+    // notification is held off by idle inhibitors, which games and video
+    // players set to keep the screen on: a game left open overnight would
+    // count as hours of use. Version 2 has a request that ignores inhibitors.
+    let idle = if notifier.version() >= 2 {
+        notifier.get_input_idle_notification(timeout_ms, &seat, &qh, ())
+    } else {
+        eprintln!(
+            "usagetime-client: this compositor only has ext-idle-notify version 1; apps that keep the screen \
+             awake (games, video players) will count as in use for as long as they are open"
+        );
+        notifier.get_idle_notification(timeout_ms, &seat, &qh, ())
+    };
     let state = State { _idle: Some(idle), ..Default::default() };
     Ok((state, WaylandSource::new(conn, queue)))
 }
