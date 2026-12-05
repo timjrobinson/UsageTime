@@ -115,9 +115,45 @@ than as time in the last window.
   X11 sessions of GNOME and KDE. The X11 backend is used automatically when
   `WAYLAND_DISPLAY` is not set.
 
-GNOME and KDE on Wayland, Windows, macOS and phones do not have a client yet.
-The protocol one needs to speak is a single small JSON POST; see
+- **Android** 10 and newer, with [its own app](#android).
+
+GNOME and KDE on Wayland, Windows and iOS do not have a client yet. The
+protocol one needs to speak is a single small JSON POST; see
 [Writing a client](docs/API.md#writing-a-client).
+
+### Android
+
+The phone app reports which app is on screen, and for how long. Android keeps
+that record itself, so the app does not run in the background: every quarter
+of an hour or so while the phone is on Wi-Fi, the system wakes it for a moment
+to send what is new. Away from home the server does not answer and the time
+simply waits (on the phone, for months if need be) until you are back.
+
+```sh
+make android        # needs a JDK and the Android SDK (JAVA_HOME, ANDROID_HOME)
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+or copy the `.apk` to the phone and open it there. Then, in the app:
+
+1. Tap **Allow usage access…** and switch it on for UsageTime. Without it
+   Android does not tell the app anything.
+2. Enter the **server address** as the phone reaches it on your network (for
+   example `http://192.168.1.10:7878`), the **token** if the server has one,
+   and tap **Save**. The server must listen on the network, not only on
+   localhost: see [Several devices](#several-devices).
+3. **Stats** opens the dashboard in the phone's browser, signed in with the
+   token. **Sync now** sends at once instead of waiting for the next round.
+
+What to expect: the app shows up in the dashboard as its own device, with the
+package name as the app (`org.mozilla.firefox`) and the app's name as the
+title; Android does not reveal page or window titles, nor whether a browser tab
+is private. Time with the screen off or locked is not reported at all. The
+first sync brings in up to a week of history. Because sending happens in
+rounds, the phone's lane in the dashboard trails by up to a quarter of an hour.
+"On Wi-Fi" means any unmetered network: before sending, the app asks the
+address whether it is a UsageTime server, without the token, so that a
+stranger's machine at the same address on another network is told nothing.
 
 ## Several devices
 

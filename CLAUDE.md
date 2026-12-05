@@ -33,6 +33,12 @@ crates/server   usagetime-server
   src/ai.rs         optional model classification of unscored activities
   src/settings.rs   stored settings and USAGETIME_AI_* overrides
 web/            dashboard: TypeScript + Preact + Vite, no other runtime dependencies
+android/        phone app: Java, Gradle, no dependencies beyond the platform (junit for tests)
+  app/src/main/java/org/usagetime/client/
+    Timeline.java     pure Java: usage events -> spans (unit tested)
+    Sync.java         one round: collect events, then send if on Wi-Fi and the server answers
+    SyncJob.java      JobScheduler jobs that run Sync; Store.java settings and unsent spans
+    MainActivity.java settings, status, Stats
 scripts/seed-demo.mjs   fills a throwaway server with sample data
 contrib/systemd/        user units installed by `make install`
 ```
@@ -44,6 +50,7 @@ make test                  # cargo test --workspace, then tsc --noEmit in web/
 make build                 # web UI (npm ci && npm run build), then cargo build --release
 make demo                  # throwaway server on :7879 with sample data
 cargo test -p usagetime-server timeline    # one crate / one module's tests
+make android               # unit tests + debug APK; needs JAVA_HOME (a JDK) and ANDROID_HOME
 cd web && npm run dev      # dashboard with hot reload, proxies /api and /mcp to :7878
 ```
 
@@ -98,6 +105,15 @@ so that plain `cargo build` works.
   `CREATE TABLE IF NOT EXISTS`, so a new column needs an explicit, idempotent
   `ALTER TABLE` for existing databases.
 
+## The Android app
+
+It does not use `Tracker`: Android records foreground events itself
+(`UsageStatsManager`) and keeps them for days, so the app only reads them back
+in rounds scheduled by `JobScheduler`. Keep it that way: no foreground service,
+no polling, no third-party libraries. A span that is still open is rebuilt from
+the same first event on every round, which is what makes re-sending it extend
+the stored span (`Timeline.Result.cursor`).
+
 ## Adding a platform client
 
 Inside this crate, a backend does what `crates/client/src/linux` does: describe
@@ -113,7 +129,8 @@ that is easy to get subtly wrong: the tracker, rule specificity, timeline
 merging, settings overrides. Add a test there when changing that behaviour.
 The Wayland and X11 backends and the tray have no automated tests; say so
 rather than claiming they were verified if you could not run them in a
-session.
+session. The same goes for the Android app beyond `Timeline`: its unit tests
+run on the JVM (`make android`), everything else needs a phone or emulator.
 
 Never point `scripts/seed-demo.mjs` or experiments at the real database
 (`~/.local/share/usagetime/usagetime.db`, port 7878). Use `--db` with a

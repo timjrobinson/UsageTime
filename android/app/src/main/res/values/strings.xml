@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">UsageTime</string>
+    <string name="intro">Reports which app is on screen to your UsageTime server whenever this phone is on Wi-Fi and the server answers. Nothing is sent anywhere else.</string>
+    <string name="server_url">Server address</string>
+    <string name="server_url_hint">http://192.168.1.10:7878</string>
+    <string name="token">Token</string>
+    <string name="token_hint">Only if the server uses one</string>
+    <string name="device_name">Name of this phone in the dashboard</string>
+    <string name="save">Save</string>
+    <string name="sync_now">Sync now</string>
+    <string name="stats">Stats</string>
+    <string name="grant">Allow usage access…</string>
+    <string name="need_access">UsageTime cannot see which apps you use yet. Tap the button and switch on usage access for UsageTime.</string>
+</resources>

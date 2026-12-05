@@ -1,0 +1,33 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'org.usagetime.client'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'org.usagetime.client'
+        // 29 (Android 10): the usage access check and the day/night theme.
+        minSdk 29
+        // 34 rather than 35 keeps the system bars out of the way without
+        // inset handling; raise it together with that.
+        targetSdk 34
+        versionCode 1
+        versionName '0.1.0'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError false
+    }
+}
+
+// The app itself has no dependencies beyond the platform.
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+}

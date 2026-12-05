@@ -1,7 +1,7 @@
 PREFIX ?= $(HOME)/.local
 UNITS  ?= $(HOME)/.config/systemd/user
 
-.PHONY: build web release test install uninstall demo
+.PHONY: build web release test install uninstall demo android
 
 build: web release
 
@@ -36,3 +36,11 @@ demo: build
 	rm -f /tmp/usagetime-demo.db*
 	target/release/usagetime-server --db /tmp/usagetime-demo.db --bind 127.0.0.1:7879 & \
 	sleep 1 && node scripts/seed-demo.mjs http://127.0.0.1:7879 && wait
+
+# The Android app. Needs a JDK (17 or newer) and the Android SDK, found through
+# JAVA_HOME and ANDROID_HOME or android/local.properties.
+android:
+	cd android && ./gradlew testDebugUnitTest assembleDebug
+	@echo
+	@echo "Built android/app/build/outputs/apk/debug/app-debug.apk"
+	@echo "Install it with: adb install -r android/app/build/outputs/apk/debug/app-debug.apk"
