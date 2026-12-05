@@ -2,7 +2,7 @@
 //!
 //! Everything is event driven. The process sleeps in one `poll()` until the
 //! display server reports a focus/idle change, the tray is clicked, or a flush
-//! timer fires. Activity is sent a moment after each change, so the dashboard
+//! or (on X11) input sampling timer fires. Activity is sent a moment after each change, so the dashboard
 //! is live, and every `flush_interval_secs` to keep the open span growing.
 
 mod tray;
@@ -118,6 +118,19 @@ pub fn run(args: Args) -> Result<(), String> {
         Watcher::Wayland(wl)
     } else {
         let (x, fd) = x11::connect(cfg.idle_timeout_secs)?;
+        if let Some(interval) = x.tick_interval() {
+            handle
+                .insert_source(Timer::from_duration(interval), move |_, _, app| {
+                    if let Watcher::X11(x) = &mut app.watcher
+                        && let Err(e) = x.tick()
+                    {
+                        eprintln!("usagetime-client: {e}");
+                        app.quit(Exit::Quit);
+                    }
+                    TimeoutAction::ToDuration(interval)
+                })
+                .map_err(|e| format!("timer: {e}"))?;
+        }
         handle
             .insert_source(Generic::new(fd, Interest::READ, Mode::Level), |_, _, app| {
                 if let Watcher::X11(x) = &mut app.watcher {

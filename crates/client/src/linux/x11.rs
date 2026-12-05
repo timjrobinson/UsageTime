@@ -3,17 +3,24 @@
 //! * The window manager publishes the focused window in `_NET_ACTIVE_WINDOW`
 //!   on the root window (EWMH: i3, GNOME, KDE, Xfce, Openbox, ...); the
 //!   window's own properties carry its class and title.
-//! * The Sync extension's `IDLETIME` counter raises an alarm when the user
-//!   stops and resumes input.
+//! * XInput 2 raw events tell us when the user last touched a keyboard or
+//!   mouse. The server's own idle time (`IDLETIME`, the screen saver's) is no
+//!   good for that: games and video players reset it every few seconds to
+//!   keep the screen on, so a game left open overnight would count as hours
+//!   of use. It is only the fallback for servers without XInput 2.
 //!
-//! Both are push based, like the Wayland backend: nothing is polled.
+//! Focus is push based, like the Wayland backend. Raw input would wake the
+//! client on every mouse movement, so it is sampled instead: the first event
+//! after each [`State::tick`] is noted and the rest of that interval ignored.
 
 use crate::privacy::{self, Window};
 use std::collections::HashSet;
 use std::os::fd::{AsFd, OwnedFd};
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
+use std::time::{Duration, Instant};
 use x11rb::protocol::sync::{self, ConnectionExt as _, CreateAlarmAux, Int64, TESTTYPE, VALUETYPE};
+use x11rb::protocol::xinput::{self, ConnectionExt as _, XIEventMask};
 use x11rb::protocol::xproto::{Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask, Window as Xid};
 use x11rb::rust_connection::RustConnection;
 
@@ -26,12 +33,32 @@ x11rb::atom_manager! {
     }
 }
 
+/// How the user going idle is detected.
+enum Idle {
+    /// Raw events from the input devices.
+    Input(Input),
+    /// The server's idle time: an alarm for it rising past the timeout, one
+    /// for it falling back below.
+    Counter { idle_alarm: sync::Alarm, resume_alarm: sync::Alarm },
+}
+
+struct Input {
+    timeout: Duration,
+    /// Raw events to ask for; empty to stop listening.
+    mask: XIEventMask,
+    /// The XTEST devices, through which programs inject synthetic input.
+    synthetic: Vec<u16>,
+    listening: bool,
+    /// Input was seen no later than this.
+    last_input: Instant,
+    idle: bool,
+}
+
 pub struct State {
     conn: RustConnection,
     root: Xid,
     atoms: Atoms,
-    idle_alarm: sync::Alarm,
-    resume_alarm: sync::Alarm,
+    idle: Idle,
     /// The focused window; 0 when there is none.
     active: Xid,
     app: String,
@@ -79,12 +106,72 @@ impl State {
                         self.focus_changed = true;
                     }
                 }
-                Event::SyncAlarmNotify(e) if e.alarm == self.idle_alarm => self.idle_changed = Some(true),
-                Event::SyncAlarmNotify(e) if e.alarm == self.resume_alarm => self.idle_changed = Some(false),
+                Event::SyncAlarmNotify(e) => {
+                    if let Idle::Counter { idle_alarm, resume_alarm } = self.idle {
+                        if e.alarm == idle_alarm {
+                            self.idle_changed = Some(true);
+                        } else if e.alarm == resume_alarm {
+                            self.idle_changed = Some(false);
+                        }
+                    }
+                }
+                Event::XinputRawKeyPress(e) => self.on_input(e.sourceid)?,
+                Event::XinputRawButtonPress(e) => self.on_input(e.sourceid)?,
+                Event::XinputRawMotion(e) => self.on_input(e.sourceid)?,
+                Event::XinputRawTouchBegin(e) => self.on_input(e.sourceid)?,
+                Event::XinputRawTouchUpdate(e) => self.on_input(e.sourceid)?,
                 _ => {}
             }
         }
         self.conn.flush().map_err(err)
+    }
+
+    /// How often [`State::tick`] wants to be called, if at all.
+    pub fn tick_interval(&self) -> Option<Duration> {
+        match &self.idle {
+            Idle::Input(input) => Some((input.timeout / 12).clamp(Duration::from_secs(1), Duration::from_secs(15))),
+            Idle::Counter { .. } => None,
+        }
+    }
+
+    /// Check whether the user has gone idle, and listen for input again.
+    pub fn tick(&mut self) -> Result<(), String> {
+        let Idle::Input(input) = &mut self.idle else { return Ok(()) };
+        if input.idle {
+            return Ok(());
+        }
+        if !input.listening {
+            // Input after the one that stopped the listening went unseen, so
+            // the last of it may have been as late as now.
+            input.last_input = Instant::now();
+            self.listen(true)?;
+        } else if input.last_input.elapsed() >= input.timeout {
+            input.idle = true;
+            self.idle_changed = Some(true);
+        }
+        self.conn.flush().map_err(err)
+    }
+
+    /// The user pressed or moved something.
+    fn on_input(&mut self, device: u16) -> Result<(), String> {
+        let Idle::Input(input) = &mut self.idle else { return Ok(()) };
+        if !input.listening || input.synthetic.contains(&device) {
+            return Ok(());
+        }
+        input.last_input = Instant::now();
+        if input.idle {
+            input.idle = false;
+            self.idle_changed = Some(false);
+        }
+        // Enough to know for this interval; sleep through the rest of it.
+        self.listen(false)
+    }
+
+    fn listen(&mut self, on: bool) -> Result<(), String> {
+        let Idle::Input(input) = &mut self.idle else { return Ok(()) };
+        input.listening = on;
+        let mask = if on { input.mask } else { XIEventMask::from(0u32) };
+        select_raw_input(&self.conn, self.root, mask)
     }
 
     fn read_active(&mut self) -> Result<(), String> {
@@ -162,6 +249,77 @@ pub fn connect(idle_timeout_secs: u64) -> Result<(State, OwnedFd), String> {
     let root = conn.setup().roots[screen].root;
     let atoms = Atoms::new(&conn).map_err(err)?.reply().map_err(err)?;
 
+    let idle = match input_idle(&conn, root, idle_timeout_secs)? {
+        Some(input) => Idle::Input(input),
+        None => {
+            eprintln!(
+                "usagetime-client: this X server does not support XInput 2; apps that keep the screen awake \
+                 (games, video players) will count as in use for as long as they are open"
+            );
+            counter_idle(&conn, idle_timeout_secs)?
+        }
+    };
+
+    conn.change_window_attributes(root, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE))
+        .map_err(err)?
+        .check()
+        .map_err(err)?;
+
+    let fd = conn.stream().as_fd().try_clone_to_owned().map_err(err)?;
+    let mut state = State {
+        conn,
+        root,
+        atoms,
+        idle,
+        active: 0,
+        app: String::new(),
+        title: String::new(),
+        private: HashSet::new(),
+        focus_changed: false,
+        idle_changed: None,
+    };
+    if state.property(root, atoms._NET_ACTIVE_WINDOW, AtomEnum::WINDOW.into())?.is_none() {
+        return Err("this window manager does not publish _NET_ACTIVE_WINDOW, needed to see the focused window".into());
+    }
+    state.read_active()?;
+    state.dispatch()?;
+    Ok((state, fd))
+}
+
+/// Start listening for raw input; `None` if the server has no XInput 2.
+fn input_idle(conn: &RustConnection, root: Xid, idle_timeout_secs: u64) -> Result<Option<Input>, String> {
+    // 2.2 added touch; an older server answers with the version it has.
+    let Ok(version) = conn.xinput_xi_query_version(2, 2).map_err(err)?.reply() else { return Ok(None) };
+    if version.major_version < 2 {
+        return Ok(None);
+    }
+    let mut mask = XIEventMask::RAW_KEY_PRESS | XIEventMask::RAW_BUTTON_PRESS | XIEventMask::RAW_MOTION;
+    if (version.major_version, version.minor_version) >= (2, 2) {
+        mask |= XIEventMask::RAW_TOUCH_BEGIN | XIEventMask::RAW_TOUCH_UPDATE;
+    }
+    // Synthetic input is not the user: some programs press a key now and then
+    // to keep the screen on.
+    let devices = conn.xinput_xi_query_device(xinput::Device::ALL).map_err(err)?.reply().map_err(err)?;
+    let synthetic = devices.infos.iter().filter(|d| d.name.starts_with(b"Virtual core XTEST")).map(|d| d.deviceid).collect();
+    select_raw_input(conn, root, mask)?;
+    Ok(Some(Input {
+        timeout: Duration::from_secs(idle_timeout_secs),
+        mask,
+        synthetic,
+        listening: true,
+        last_input: Instant::now(),
+        idle: false,
+    }))
+}
+
+fn select_raw_input(conn: &RustConnection, root: Xid, mask: XIEventMask) -> Result<(), String> {
+    let all = xinput::EventMask { deviceid: xinput::Device::ALL.into(), mask: vec![mask] };
+    conn.xinput_xi_select_events(root, &[all]).map_err(err)?.ignore_error();
+    Ok(())
+}
+
+/// Have the server raise alarms as its idle time crosses the timeout.
+fn counter_idle(conn: &RustConnection, idle_timeout_secs: u64) -> Result<Idle, String> {
     conn.sync_initialize(3, 1)
         .map_err(err)?
         .reply()
@@ -174,8 +332,7 @@ pub fn connect(idle_timeout_secs: u64) -> Result<(State, OwnedFd), String> {
         .ok_or("this X server has no IDLETIME counter, needed for AFK detection")?
         .counter;
 
-    // One alarm for the idle time rising past the timeout, one for it falling
-    // back below (any input resets the counter to zero).
+    // Any input resets the counter to zero.
     let timeout_ms = (idle_timeout_secs * 1000).min(i64::MAX as u64) as i64;
     let threshold = Int64 { hi: (timeout_ms >> 32) as i32, lo: timeout_ms as u32 };
     let alarm = |test: TESTTYPE| -> Result<sync::Alarm, String> {
@@ -192,32 +349,7 @@ pub fn connect(idle_timeout_secs: u64) -> Result<(State, OwnedFd), String> {
     };
     let idle_alarm = alarm(TESTTYPE::POSITIVE_TRANSITION)?;
     let resume_alarm = alarm(TESTTYPE::NEGATIVE_TRANSITION)?;
-
-    conn.change_window_attributes(root, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE))
-        .map_err(err)?
-        .check()
-        .map_err(err)?;
-
-    let fd = conn.stream().as_fd().try_clone_to_owned().map_err(err)?;
-    let mut state = State {
-        conn,
-        root,
-        atoms,
-        idle_alarm,
-        resume_alarm,
-        active: 0,
-        app: String::new(),
-        title: String::new(),
-        private: HashSet::new(),
-        focus_changed: false,
-        idle_changed: None,
-    };
-    if state.property(root, atoms._NET_ACTIVE_WINDOW, AtomEnum::WINDOW.into())?.is_none() {
-        return Err("this window manager does not publish _NET_ACTIVE_WINDOW, needed to see the focused window".into());
-    }
-    state.read_active()?;
-    state.dispatch()?;
-    Ok((state, fd))
+    Ok(Idle::Counter { idle_alarm, resume_alarm })
 }
 
 fn err(e: impl std::fmt::Display) -> String {

@@ -67,7 +67,10 @@ titles are recognised.
 
 How it stays cheap: it never polls. The compositor pushes focus and idle
 changes over Wayland (or X11), and the process sleeps until one arrives or a flush
-timer fires — about 8 MB of memory and no measurable CPU while you work. Each
+timer fires — about 8 MB of memory and no measurable CPU while you work. (On
+X11 it also checks for keyboard and mouse input every few seconds: the X
+server's own idle time is reset by games and video players that keep the
+screen on, so it cannot be trusted.) Each
 change is sent a few seconds after it happens, so the dashboard is live. If the
 server is unreachable, activity is buffered on disk and sent later. Time while
 the machine is suspended is not counted, and the idle timeout itself is
