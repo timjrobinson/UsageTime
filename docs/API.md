@@ -6,10 +6,12 @@ written for language models and an MCP endpoint.
 - Base URL: `http://<host>:7878`
 - If the server was started with `--token`, send `Authorization: Bearer <token>`
   (or `?token=<token>`). `GET /api/v1/status` and `GET /api/v1/docs` are always open.
+  `POST /api/v1/ingest/sealed` takes no token: its body is encrypted with it.
 - The dashboard takes a token from its own address: opened at
   `http://<host>:7878/#token=<token>` (percent-encoded) it stores the token in
   the browser and removes it from the address bar. The clients' **Stats** menu
-  item uses this. A fragment is not sent to the server, so it stays out of logs.
+  item uses this, once the server has answered a sealed upload. A fragment is
+  not sent to the server, so it stays out of logs, but the page can read it.
 - Times are Unix milliseconds (UTC). Durations are seconds.
 - Productivity scores: `-2` very distracting, `-1` distracting, `0` neutral,
   `1` productive, `2` very productive, `null` not scored yet.
@@ -143,10 +145,36 @@ open span can be sent repeatedly to keep the dashboard live.
 - `kind` is `active` (with `app` and `title`) or `afk`.
 - Spans from one device should not overlap each other. Spans from different
   devices may overlap freely; the server resolves that.
-- A device that moves between networks should make sure it is talking to its
-  server before sending the token: `GET /api/v1/status` needs none and answers
-  `{"name": "usagetime-server", ...}`. The bundled clients do this whenever
-  the server has not answered in the last minute or so.
+- The answer is `{"stored": <number of spans written>}`.
+- A device that moves between networks should not use this endpoint when it
+  has a token: at the same address on another network there may be another
+  machine, which would be handed the token and the activity. Use the sealed
+  form below, as the bundled clients do. Without a token they use this
+  endpoint, after `GET /api/v1/status` has answered
+  `{"name": "usagetime-server", ...}`.
+
+### `POST /api/v1/ingest/sealed`
+
+The same request, encrypted with a key derived from the token, which is itself
+not sent: no `Authorization` header. Only on a server started with `--token`.
+
+```text
+key      = HMAC-SHA256(key = token, message = "usagetime sealed ingest v1")
+request  = nonce || AES-256-GCM(key, nonce, aad = "request", JSON as above)
+response = nonce || AES-256-GCM(key, nonce, aad = "response" || request nonce, JSON answer)
+```
+
+Each nonce is 12 random bytes, new for every message; the ciphertext ends with
+the 16 byte tag; bodies are raw bytes (`application/octet-stream`).
+
+- A client must treat the upload as delivered only if the response opens:
+  anything can answer 200, but only a server with the token can seal an answer
+  bound to this request's nonce.
+- `401` (plain JSON error) means the body did not open with the server's
+  token; `400` that the server has no token or the JSON inside was not an
+  ingest request. A `404` comes from a server older than this endpoint.
+- A request with no events is a cheap way to find out whether the server has
+  the token, for example before handing the token to a page it serves.
 
 ## Settings
 

@@ -2022,6 +2022,7 @@ dependencies = [
 name = "usagetime-common"
 version = "0.1.0"
 dependencies = [
+ "ring",
  "serde",
 ]
 

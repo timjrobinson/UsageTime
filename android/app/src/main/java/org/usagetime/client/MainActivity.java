@@ -108,16 +108,34 @@ public class MainActivity extends Activity {
         status.setText(s);
     }
 
-    /** The dashboard, with the token in the fragment so the browser does not ask for it. */
+    /**
+     * The dashboard, with the token in the fragment so the browser does not
+     * ask for it. The page that is served can read it there, so it is only
+     * passed along once the server has proved that it has the token already.
+     */
     private void openStats() {
         String url = store.serverUrl();
         if (url.isEmpty()) {
             serverUrl.setError("Save a server address first");
             return;
         }
-        if (!store.token().isEmpty()) {
-            url += "/#token=" + Uri.encode(store.token());
+        if (store.token().isEmpty()) {
+            view(url);
+            return;
         }
+        new Thread(() -> {
+            boolean ours = Sync.serverHasToken(store);
+            runOnUiThread(() -> {
+                if (ours) {
+                    view(url + "/#token=" + Uri.encode(store.token()));
+                } else {
+                    Toast.makeText(this, "Your server is not answering at " + url, Toast.LENGTH_LONG).show();
+                }
+            });
+        }).start();
+    }
+
+    private void view(String url) {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
         } catch (ActivityNotFoundException e) {

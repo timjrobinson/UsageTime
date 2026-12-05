@@ -7,3 +7,5 @@ license.workspace = true
 
 [dependencies]
 serde.workspace = true
+# Already built for TLS by ureq in both binaries; used here for sealed uploads.
+ring = "0.17"

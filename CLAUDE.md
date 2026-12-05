@@ -14,13 +14,14 @@ commit.
 ## Layout
 
 ```
-crates/common   wire types shared by client and server (Span, IngestRequest), title normalisation
+crates/common   wire types shared by client and server (Span, IngestRequest), title normalisation,
+                seal.rs: encryption of uploads with a key derived from the token
 crates/client   usagetime-client
   src/tracker.rs    platform independent: focus/idle/pause facts -> spans to upload
   src/privacy.rs    platform independent: private windows, hidden titles, ignored apps
   src/config.rs     ~/.config/usagetime/client.toml
   src/session.rs    platform independent: what a backend's event loop drives (track, upload, tray actions, restart)
-  src/net.rs        platform independent: upload (checks it is a UsageTime server first), stats URL
+  src/net.rs        platform independent: upload (sealed when there is a token), stats URL
   src/configure.rs  platform independent: the "Configure…" page, served on loopback to the browser
   src/tray.rs       platform independent: what the tray menu offers, the icon's pixels
   src/linux/        event loop (mod.rs), Wayland and X11 backends, tray (sni.rs, and xembed.rs for i3bar and the like)
@@ -39,6 +40,7 @@ android/        phone app: Java, Gradle, no dependencies beyond the platform (ju
   app/src/main/java/org/usagetime/client/
     Timeline.java     pure Java: usage events -> spans (unit tested)
     Sync.java         one round: collect events, then send if on Wi-Fi and the server answers
+    Seal.java         pure Java: the same sealing as crates/common/src/seal.rs (unit tested against its vectors)
     SyncJob.java      JobScheduler jobs that run Sync; Store.java settings and unsent spans
     MainActivity.java settings, status, Stats
 scripts/seed-demo.mjs   fills a throwaway server with sample data
@@ -74,6 +76,14 @@ so that plain `cargo build` works.
   it. The client relies on this to keep the open span live, so ingestion must
   stay idempotent. Times are Unix milliseconds in UTC everywhere; days are cut
   in a time zone only at query time.
+- **Sealed uploads.** A client with a token never sends it, nor activity in
+  the clear: it posts to `/api/v1/ingest/sealed` and only drops what it sent
+  when the sealed answer opens (`usagetime_common::seal`). This is what keeps
+  a roaming device from handing data to another machine at the server's
+  address, so do not add a fallback to the plain endpoint, and do not put the
+  token in a URL or header before the server has answered a sealed request.
+  The format exists twice, in `seal.rs` and the Android app's `Seal.java`;
+  both test the same vectors, so change them together.
 - **Activities.** The server stores one `activities` row per distinct
   `(app, title)` and events point at it. Scores live on the activity, which is
   why saving a rule re-scores all past time at once (`db::reclassify`).

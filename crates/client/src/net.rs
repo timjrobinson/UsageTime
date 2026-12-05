@@ -2,17 +2,21 @@
 
 use crate::config::Config;
 use std::time::{Duration, SystemTime};
-use usagetime_common::IngestRequest;
+use usagetime_common::{IngestRequest, seal};
 
-/// How long a server stays trusted without being asked again who it is.
+/// How long a server without a token stays trusted without being asked again who it is.
 const VERIFIED_FOR: Duration = Duration::from_secs(90);
 
 /// Sends activity to the configured server.
 ///
 /// A laptop or phone roams: away from home the configured address may not
-/// answer, or may belong to somebody else's machine. So before the token and
-/// any activity are sent to a server that has not answered recently, it is
-/// asked (without credentials) whether it is a UsageTime server at all.
+/// answer, or may belong to somebody else's machine. So with a token, neither
+/// it nor the activity is sent in the clear: the upload is encrypted with a
+/// key derived from the token, and it only counts as delivered when the
+/// answer proves that the server has the token too (`usagetime_common::seal`).
+///
+/// Without a token there is nothing to prove with; the server is then only
+/// asked whether it is a UsageTime server at all before activity is sent.
 pub struct Uploader {
     agent: ureq::Agent,
     verified: Option<SystemTime>,
@@ -25,17 +29,31 @@ impl Uploader {
     }
 
     pub fn send(&mut self, cfg: &Config, req: &IngestRequest) -> Result<(), String> {
+        if cfg.token.is_empty() { self.send_plain(cfg, req) } else { self.send_sealed(cfg, req) }
+    }
+
+    fn send_sealed(&self, cfg: &Config, req: &IngestRequest) -> Result<(), String> {
+        let key = seal::Key::from_token(&cfg.token);
+        let (body, nonce) = key.seal_request(&serde_json::to_vec(req).map_err(|e| e.to_string())?);
+        let sent = self.agent.post(format!("{}/api/v1/ingest/sealed", cfg.server_url)).header("Content-Type", "application/octet-stream").send(&body[..]);
+        let mut res = sent.map_err(|e| match e {
+            ureq::Error::StatusCode(401) => format!("{} has a different token", cfg.server_url),
+            ureq::Error::StatusCode(404) => format!("{} does not take encrypted uploads: not a UsageTime server, or one that needs updating", cfg.server_url),
+            e => e.to_string(),
+        })?;
+        let answer = res.body_mut().read_to_vec().map_err(|e| e.to_string())?;
+        // Anything can answer 200. Only the server with the token can seal the answer.
+        key.open_response(&nonce, &answer).map(|_| ()).ok_or_else(|| format!("{} did not prove that it has the token", cfg.server_url))
+    }
+
+    fn send_plain(&mut self, cfg: &Config, req: &IngestRequest) -> Result<(), String> {
         // Wall-clock time, so that a suspend counts: the network may have changed.
         let fresh = self.verified.and_then(|t| t.elapsed().ok()).is_some_and(|age| age < VERIFIED_FOR);
         self.verified = None;
         if !fresh {
             self.identify(cfg)?;
         }
-        let mut call = self.agent.post(format!("{}/api/v1/ingest", cfg.server_url));
-        if !cfg.token.is_empty() {
-            call = call.header("Authorization", format!("Bearer {}", cfg.token));
-        }
-        call.send_json(req).map_err(|e| e.to_string())?;
+        self.agent.post(format!("{}/api/v1/ingest", cfg.server_url)).send_json(req).map_err(|e| e.to_string())?;
         self.verified = Some(SystemTime::now());
         Ok(())
     }
@@ -52,7 +70,9 @@ fn not_ours(cfg: &Config) -> String {
 }
 
 /// The dashboard's address, carrying the token so the browser does not ask for
-/// it. It travels in the fragment, which browsers do not send to the server.
+/// it. It travels in the fragment, which browsers do not send to the server,
+/// but the page that is served can read it: only open this once the server
+/// has proved that it has the token already.
 pub fn stats_url(cfg: &Config) -> String {
     if cfg.token.is_empty() {
         return cfg.server_url.clone();

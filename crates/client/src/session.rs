@@ -172,7 +172,7 @@ impl Session {
                 Then::UpdateTray
             }
             Action::Stats => {
-                net::open(&net::stats_url(&self.cfg));
+                self.open_stats();
                 Then::Nothing
             }
             Action::Configure => {
@@ -181,6 +181,23 @@ impl Session {
             }
             Action::Quit => Then::Quit,
         }
+    }
+
+    /// Open the dashboard. The token is only passed along once the server has
+    /// proved that it has it, by answering an empty sealed upload: whatever
+    /// serves the page can read the token out of the address.
+    fn open_stats(&self) {
+        if self.cfg.token.is_empty() {
+            return net::open(&self.cfg.server_url);
+        }
+        let (cfg, device) = (self.cfg.clone(), self.device.clone());
+        std::thread::spawn(move || match Uploader::new(5).send(&cfg, &IngestRequest { device, events: Vec::new() }) {
+            Ok(()) => net::open(&net::stats_url(&cfg)),
+            Err(e) => {
+                eprintln!("usagetime-client: opening the dashboard without the token: {e}");
+                net::open(&cfg.server_url)
+            }
+        });
     }
 
     /// Open the settings page in the browser. It is served until it is saved,

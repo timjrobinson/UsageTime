@@ -18,6 +18,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -70,10 +71,9 @@ final class Sync {
             return finish(store, "Nothing new to send.", false);
         }
         try {
-            identify(server);
             int sent = send(context, store, pending);
             return finish(store, "Sent " + sent + (sent == 1 ? " span." : " spans."), true);
-        } catch (IOException | JSONException e) {
+        } catch (IOException | JSONException | GeneralSecurityException e) {
             String why = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             return finish(store, waiting(pending) + "Server not reachable (" + why + ").", false);
         }
@@ -123,13 +123,13 @@ final class Sync {
     }
 
     /**
-     * Away from home the address may be somebody else's machine. Ask who it
-     * is, without the token, before sending anything.
+     * Without a token there is nothing a server can prove. Then it is at
+     * least asked who it is before anything is sent.
      */
     private static void identify(String server) throws IOException, JSONException {
         HttpURLConnection c = open(server + "/api/v1/status");
         try {
-            if (c.getResponseCode() != 200 || !"usagetime-server".equals(new JSONObject(read(c.getInputStream())).optString("name"))) {
+            if (c.getResponseCode() != 200 || !"usagetime-server".equals(new JSONObject(new String(read(c.getInputStream()), StandardCharsets.UTF_8)).optString("name"))) {
                 throw new IOException("not a UsageTime server");
             }
         } finally {
@@ -137,7 +137,10 @@ final class Sync {
         }
     }
 
-    private static int send(Context context, Store store, TreeMap<Long, Timeline.Span> pending) throws IOException, JSONException {
+    private static int send(Context context, Store store, TreeMap<Long, Timeline.Span> pending) throws IOException, JSONException, GeneralSecurityException {
+        if (store.token().isEmpty()) {
+            identify(store.serverUrl());
+        }
         JSONObject device = new JSONObject().put("id", store.deviceId()).put("name", store.deviceName()).put("platform", "android");
         Map<String, String> labels = new HashMap<>();
         int sent = 0;
@@ -156,29 +159,7 @@ final class Sync {
                     break;
                 }
             }
-            byte[] body = new JSONObject().put("device", device).put("events", events).toString().getBytes(StandardCharsets.UTF_8);
-            HttpURLConnection c = open(store.serverUrl() + "/api/v1/ingest");
-            try {
-                c.setRequestMethod("POST");
-                c.setDoOutput(true);
-                c.setFixedLengthStreamingMode(body.length);
-                c.setRequestProperty("Content-Type", "application/json");
-                if (!store.token().isEmpty()) {
-                    c.setRequestProperty("Authorization", "Bearer " + store.token());
-                }
-                try (OutputStream out = c.getOutputStream()) {
-                    out.write(body);
-                }
-                int code = c.getResponseCode();
-                if (code == 401) {
-                    throw new IOException("the server refused the token");
-                }
-                if (code < 200 || code >= 300) {
-                    throw new IOException("the server answered " + code);
-                }
-            } finally {
-                c.disconnect();
-            }
+            post(store, new JSONObject().put("device", device).put("events", events));
             // Delivered: forget them. A span that is still open is built
             // again by the next run and sent again with a later end.
             for (Long start : batch) {
@@ -188,6 +169,65 @@ final class Sync {
             sent += batch.size();
         }
         return sent;
+    }
+
+    /**
+     * Whether the server has our token, found out by sending it an empty
+     * sealed upload. Not for the main thread.
+     */
+    static boolean serverHasToken(Store store) {
+        try {
+            JSONObject device = new JSONObject().put("id", store.deviceId()).put("name", store.deviceName()).put("platform", "android");
+            post(store, new JSONObject().put("device", device).put("events", new JSONArray()));
+            return true;
+        } catch (IOException | JSONException | GeneralSecurityException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Deliver one request, or throw. Away from home the address may be
+     * somebody else's machine, so with a token neither it nor the request is
+     * sent in the clear, and only an answer made with the token counts as
+     * delivery: see Seal.
+     */
+    private static void post(Store store, JSONObject request) throws IOException, GeneralSecurityException {
+        byte[] body = request.toString().getBytes(StandardCharsets.UTF_8);
+        boolean sealed = !store.token().isEmpty();
+        Seal seal = sealed ? new Seal(store.token()) : null;
+        byte[] nonce = Seal.nonce();
+        if (sealed) {
+            body = seal.sealRequest(nonce, body);
+        }
+        HttpURLConnection c = open(store.serverUrl() + (sealed ? "/api/v1/ingest/sealed" : "/api/v1/ingest"));
+        try {
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setFixedLengthStreamingMode(body.length);
+            c.setRequestProperty("Content-Type", sealed ? "application/octet-stream" : "application/json");
+            try (OutputStream out = c.getOutputStream()) {
+                out.write(body);
+            }
+            int code = c.getResponseCode();
+            if (code == 401) {
+                throw new IOException("the server has a different token");
+            }
+            if (code == 404 && sealed) {
+                throw new IOException("not a UsageTime server, or one that needs updating");
+            }
+            if (code < 200 || code >= 300) {
+                throw new IOException("the server answered " + code);
+            }
+            if (sealed) {
+                try {
+                    seal.openResponse(nonce, read(c.getInputStream()));
+                } catch (GeneralSecurityException e) {
+                    throw new IOException("it did not prove that it has the token");
+                }
+            }
+        } finally {
+            c.disconnect();
+        }
     }
 
     /** The app's name as the launcher shows it; the package name if it is gone. */
@@ -214,13 +254,13 @@ final class Sync {
         return c;
     }
 
-    private static String read(InputStream in) throws IOException {
+    private static byte[] read(InputStream in) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[4096];
         int n;
         while ((n = in.read(buf)) > 0 && out.size() < 65536) {
             out.write(buf, 0, n);
         }
-        return out.toString("UTF-8");
+        return out.toByteArray();
     }
 }

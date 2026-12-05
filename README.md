@@ -57,6 +57,8 @@ Click the tray icon for its menu:
 
 - **Stats** opens the server's dashboard in your browser. If the server needs
   a token, the client hands its own to the page, so you are not asked for it.
+  It first makes sure the server is yours (see [Several devices](#several-devices));
+  if it is not, the page opens without the token.
 - **Configure…** opens a settings page, served by the client to your browser
   only, with the server address (any URL), the token, and **Track private
   windows**. Saving takes effect at once.
@@ -100,9 +102,9 @@ server's own idle time is reset by games and video players that keep the screen
 on, so it cannot be trusted.) Each change is sent a few seconds after it
 happens, so the dashboard is live. If the server is unreachable, activity is
 buffered on disk and sent later, so a laptop that leaves the network the server
-is on catches up when it returns. After a pause in contact the client first
-asks the address, without sending the token, whether it is a UsageTime server:
-on someone else's network the same address may be another machine. Time while the machine is suspended is not
+is on catches up when it returns. On someone else's network the same address
+may be another machine; with a token set, it learns nothing (see
+[Several devices](#several-devices)). Time while the machine is suspended is not
 counted, and the idle timeout itself is back-dated so it counts as away rather
 than as time in the last window.
 
@@ -187,9 +189,9 @@ title; Android does not reveal page or window titles, nor whether a browser tab
 is private. Time with the screen off or locked is not reported at all. The
 first sync brings in up to a week of history. Because sending happens in
 rounds, the phone's lane in the dashboard trails by up to a quarter of an hour.
-"On Wi-Fi" means any unmetered network: before sending, the app asks the
-address whether it is a UsageTime server, without the token, so that a
-stranger's machine at the same address on another network is told nothing.
+"On Wi-Fi" means any unmetered network, not only yours: what keeps a
+stranger's machine at the same address from learning anything is the token, as
+described under [Several devices](#several-devices).
 
 ## Several devices
 
@@ -203,6 +205,23 @@ On each device set `server_url` and `token` in the client settings. Every
 device gets its own lane on the day timeline, and they are merged into one
 combined lane: where devices overlap, being active anywhere beats being away
 somewhere else, and the device whose window you focused most recently wins.
+
+The token also protects a laptop or phone that leaves your network, where the
+server's address may belong to somebody else's machine, perhaps one pretending
+to be a UsageTime server. A client with a token never sends it. It encrypts
+what it uploads with a key made from the token, so only your server can read
+it, and it keeps the activity buffered until an answer comes back that is
+encrypted the same way, which only a server that has the token can produce.
+Use a long random token, as above: the protection is as strong as the token is
+hard to guess. All clients and the server must be of a version that does this;
+a client says so in its log (or, on Android, its status line) when the server
+is too old.
+
+What this does not cover: the dashboard and the rest of the API are plain
+HTTP, so on your own network the token travels unencrypted whenever a browser
+or script uses it, and someone who recorded an upload there could send it to
+the server again (which can only put a span back to how it was then).
+Without a token, uploads are not encrypted at all.
 
 The server speaks plain HTTP. Across untrusted networks, put it behind a VPN
 (WireGuard, Tailscale) or a TLS reverse proxy.

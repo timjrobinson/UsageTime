@@ -3,6 +3,7 @@
 use crate::rules::Rule;
 use crate::settings::{self, Settings};
 use crate::{AppState, ai, brief, db, timeline};
+use axum::body::Bytes;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::Next;
@@ -14,7 +15,7 @@ use chrono_tz::Tz;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use usagetime_common::{IngestRequest, now_ms};
+use usagetime_common::{IngestRequest, now_ms, seal};
 
 pub type S = State<Arc<AppState>>;
 
@@ -55,6 +56,9 @@ pub fn router(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .route("/api/v1/ai/run", post(ai_run))
         .route("/mcp", post(crate::mcp::handle))
         .layer(axum::middleware::from_fn_with_state(state, auth))
+        // Not behind the token check because the token is not sent: the body
+        // only opens with a key derived from it.
+        .route("/api/v1/ingest/sealed", post(ingest_sealed))
         // Open endpoints: enough for a client or UI to discover whether a token is needed.
         .route("/api/v1/status", get(status))
         .route("/api/v1/docs", get(docs))
@@ -85,7 +89,27 @@ async fn docs() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/markdown; charset=utf-8")], include_str!("../../../docs/API.md"))
 }
 
-async fn ingest(State(state): S, Json(mut req): Json<IngestRequest>) -> R<Json<Value>> {
+async fn ingest(State(state): S, Json(req): Json<IngestRequest>) -> R<Json<Value>> {
+    Ok(Json(store(&state, req)?))
+}
+
+/// The same as `ingest`, for a client that will not send its token or its
+/// activity in the clear: see `usagetime_common::seal`. The answer is sealed
+/// too, which is how the client knows that this server has its token.
+async fn ingest_sealed(State(state): S, body: Bytes) -> R<Response> {
+    let Some(token) = &state.token else {
+        return Err(bad("this server has no token, so it cannot open sealed uploads; start it with --token"));
+    };
+    let key = seal::Key::from_token(token);
+    let Some((plain, nonce)) = key.open_request(&body) else {
+        return Err(ApiError(StatusCode::UNAUTHORIZED, "the upload does not open with this server's token".into()));
+    };
+    let req = serde_json::from_slice(&plain).map_err(|e| bad(format!("not an ingest request: {e}")))?;
+    let answer = store(&state, req)?;
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], key.seal_response(&nonce, answer.to_string().as_bytes())).into_response())
+}
+
+fn store(state: &AppState, mut req: IngestRequest) -> R<Value> {
     if req.device.id.trim().is_empty() || req.device.id.len() > 128 {
         return Err(bad("device.id is required"));
     }
@@ -100,7 +124,7 @@ async fn ingest(State(state): S, Json(mut req): Json<IngestRequest>) -> R<Json<V
     if stored > 0 {
         state.changed();
     }
-    Ok(Json(json!({ "stored": stored })))
+    Ok(json!({ "stored": stored }))
 }
 
 #[derive(Deserialize)]

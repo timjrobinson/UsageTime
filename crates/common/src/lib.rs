@@ -3,6 +3,8 @@
 //! The protocol is deliberately tiny so that new clients (other desktops, phones,
 //! browser extensions) only need to POST JSON to `/api/v1/ingest`.
 
+pub mod seal;
+
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
