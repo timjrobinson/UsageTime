@@ -6,6 +6,10 @@ written for language models and an MCP endpoint.
 - Base URL: `http://<host>:7878`
 - If the server was started with `--token`, send `Authorization: Bearer <token>`
   (or `?token=<token>`). `GET /api/v1/status` and `GET /api/v1/docs` are always open.
+- The dashboard takes a token from its own address: opened at
+  `http://<host>:7878/#token=<token>` (percent-encoded) it stores the token in
+  the browser and removes it from the address bar. The clients' **Stats** menu
+  item uses this. A fragment is not sent to the server, so it stays out of logs.
 - Times are Unix milliseconds (UTC). Durations are seconds.
 - Productivity scores: `-2` very distracting, `-1` distracting, `0` neutral,
   `1` productive, `2` very productive, `null` not scored yet.
@@ -139,6 +143,10 @@ open span can be sent repeatedly to keep the dashboard live.
 - `kind` is `active` (with `app` and `title`) or `afk`.
 - Spans from one device should not overlap each other. Spans from different
   devices may overlap freely; the server resolves that.
+- A device that moves between networks should make sure it is talking to its
+  server before sending the token: `GET /api/v1/status` needs none and answers
+  `{"name": "usagetime-server", ...}`. The bundled clients do this whenever
+  the server has not answered in the last minute or so.
 
 ## Settings
 

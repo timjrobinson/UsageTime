@@ -117,6 +117,18 @@ const TOKEN_KEY = "usagetime-token";
 export const getToken = () => localStorage.getItem(TOKEN_KEY) ?? "";
 export const setToken = (t: string) => localStorage.setItem(TOKEN_KEY, t);
 
+// A client's "Stats" menu item opens the dashboard at `/#token=<token>`: keep
+// the token and take it out of the address bar and the history.
+const handed = /^#token=(.*)$/.exec(location.hash);
+if (handed) {
+  try {
+    setToken(decodeURIComponent(handed[1]));
+  } catch {
+    // Not valid percent-encoding: the token gate will ask for it instead.
+  }
+  history.replaceState(null, "", location.pathname + location.search);
+}
+
 /** The viewer's time zone: days are cut at their local midnight. */
 export const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 

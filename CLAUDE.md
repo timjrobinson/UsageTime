@@ -19,7 +19,10 @@ crates/client   usagetime-client
   src/tracker.rs    platform independent: focus/idle/pause facts -> spans to upload
   src/privacy.rs    platform independent: private windows, hidden titles, ignored apps
   src/config.rs     ~/.config/usagetime/client.toml
-  src/linux/        event loop (mod.rs), Wayland and X11 backends, tray icon
+  src/net.rs        platform independent: upload (checks it is a UsageTime server first), stats URL
+  src/configure.rs  platform independent: the "Configure…" page, served on loopback to the browser
+  src/tray.rs       platform independent: what the tray menu offers, the icon's pixels
+  src/linux/        event loop (mod.rs), Wayland and X11 backends, tray (sni.rs, and xembed.rs for i3bar and the like)
 crates/server   usagetime-server
   src/db.rs         SQLite schema and all queries
   src/rules.rs      rule matching and specificity order

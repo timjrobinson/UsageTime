@@ -65,7 +65,7 @@ flush_interval_secs = 30
 min_span_secs = 2
 
 # Private browser windows (Incognito, Private Browsing, InPrivate) are not
-# recorded at all unless this is true. Also in the tray menu.
+# recorded at all unless this is true.
 track_incognito = false
 
 # Titles containing any of these are reported as "(hidden)", e.g. ["bank"].
@@ -97,15 +97,34 @@ impl Config {
     }
 }
 
-/// Change `track_incognito` in the settings file, keeping its comments.
-pub fn save_track_incognito(path: &Path, value: bool) -> Result<(), String> {
-    let text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    fs::write(path, with_track_incognito(&text, value)).map_err(|e| format!("write {}: {e}", path.display()))
+/// Save what the "Configure…" page edits, keeping the rest of the settings file.
+pub fn save_configured(path: &Path, server_url: &str, token: &str, track_incognito: bool) -> Result<(), String> {
+    let quoted = |s: &str| toml::Value::String(s.to_string()).to_string();
+    save_settings(path, &[("server_url", quoted(server_url)), ("token", quoted(token)), ("track_incognito", track_incognito.to_string())])
 }
 
-fn with_track_incognito(text: &str, value: bool) -> String {
-    let line = format!("track_incognito = {value}");
-    let is_setting = |l: &str| l.trim_start().strip_prefix("track_incognito").is_some_and(|rest| rest.trim_start().starts_with('='));
+/// What the user typed as a server address, as a URL: the scheme is optional
+/// (`192.168.1.10:7878` means http) and a trailing slash is dropped.
+pub fn normalize_server_url(input: &str) -> Option<String> {
+    let s = input.trim();
+    let (scheme, rest) = ["http://", "https://"].iter().find_map(|p| s.strip_prefix(p).map(|rest| (*p, rest))).unwrap_or(("http://", s));
+    let rest = rest.trim_end_matches('/');
+    let usable = !rest.is_empty() && !rest.starts_with('/') && !rest.contains(char::is_whitespace);
+    usable.then(|| format!("{scheme}{rest}"))
+}
+
+/// Set top-level keys to TOML literals.
+fn save_settings(path: &Path, settings: &[(&str, String)]) -> Result<(), String> {
+    let mut text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    for (key, literal) in settings {
+        text = with_setting(&text, key, literal);
+    }
+    fs::write(path, text).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+fn with_setting(text: &str, key: &str, literal: &str) -> String {
+    let line = format!("{key} = {literal}");
+    let is_setting = |l: &str| l.trim_start().strip_prefix(key).is_some_and(|rest| rest.trim_start().starts_with('='));
     if !text.lines().any(is_setting) {
         // Top-level keys must come before any [table], so it goes first.
         return format!("{line}\n{text}");
@@ -113,6 +132,11 @@ fn with_track_incognito(text: &str, value: bool) -> String {
     let mut out: String = text.lines().map(|l| if is_setting(l) { line.as_str() } else { l }).collect::<Vec<_>>().join("\n");
     out.push('\n');
     out
+}
+
+#[cfg(test)]
+fn with_track_incognito(text: &str, value: bool) -> String {
+    with_setting(text, "track_incognito", &value.to_string())
 }
 
 fn env_dir(var: &str, fallback: &str) -> PathBuf {
@@ -131,9 +155,15 @@ pub fn state_dir() -> PathBuf {
 }
 
 pub fn hostname() -> String {
+    // macOS has neither file; `scutil` knows the name from System Settings.
+    let scutil = || {
+        let out = std::process::Command::new("scutil").args(["--get", "ComputerName"]).output().ok()?;
+        String::from_utf8(out.stdout).ok()
+    };
     fs::read_to_string("/proc/sys/kernel/hostname")
         .or_else(|_| fs::read_to_string("/etc/hostname"))
         .ok()
+        .or_else(|| if cfg!(target_os = "macos") { scutil() } else { None })
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .or_else(|| std::env::var("HOSTNAME").ok())
@@ -190,5 +220,26 @@ mod tests {
         let cfg: Config = toml::from_str(&with_track_incognito(old, true)).unwrap();
         assert!(cfg.track_incognito);
         assert_eq!(cfg.server_url, "http://example");
+    }
+
+    #[test]
+    fn changing_the_server_keeps_the_rest_of_the_file() {
+        let token = r#"se"cret\1"#;
+        let text = with_setting(TEMPLATE, "server_url", "\"https://time.example.org\"");
+        let text = with_setting(&text, "token", &toml::Value::String(token.into()).to_string());
+        let cfg: Config = toml::from_str(&text).unwrap();
+        assert_eq!(cfg.server_url, "https://time.example.org");
+        assert_eq!(cfg.token, token);
+        assert_eq!(text.lines().count(), TEMPLATE.lines().count());
+        assert_eq!(cfg.idle_timeout_secs, 180);
+    }
+
+    #[test]
+    fn server_addresses_may_omit_the_scheme() {
+        assert_eq!(normalize_server_url(" 192.168.1.10:7878/ ").as_deref(), Some("http://192.168.1.10:7878"));
+        assert_eq!(normalize_server_url("https://time.example.org").as_deref(), Some("https://time.example.org"));
+        assert_eq!(normalize_server_url(""), None);
+        assert_eq!(normalize_server_url("http://"), None);
+        assert_eq!(normalize_server_url("not a url"), None);
     }
 }

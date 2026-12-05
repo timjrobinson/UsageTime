@@ -5,12 +5,16 @@
 //! or (on X11) input sampling timer fires. Activity is sent a moment after each change, so the dashboard
 //! is live, and every `flush_interval_secs` to keep the open span growing.
 
-mod tray;
+mod sni;
 mod wayland;
 mod x11;
+mod xembed;
 
 use crate::Args;
 use crate::config::{self, Config};
+use crate::configure;
+use crate::net::{self, Uploader};
+use crate::tray::{self, Action};
 use crate::privacy::{self, Window};
 use crate::tracker::Tracker;
 use calloop::channel::{self, Channel, Sender};
@@ -25,11 +29,10 @@ use std::time::{Duration, SystemTime};
 use usagetime_common::{DeviceInfo, IngestRequest, Span, now_ms};
 
 pub enum Msg {
-    TogglePause,
-    ToggleIncognito,
-    OpenDashboard,
-    OpenSettings,
-    Quit,
+    /// Something was picked from the tray menu.
+    Tray(Action),
+    /// The "Configure…" page was saved.
+    Configured(configure::Saved),
     Uploaded { sent: Vec<Span>, result: Result<(), String> },
 }
 
@@ -38,6 +41,48 @@ enum Exit {
     No,
     Quit,
     Restart,
+}
+
+/// The tray icon, in whichever of the two protocols the desktop speaks.
+enum Tray {
+    Sni(sni::Handle),
+    Xembed(xembed::Handle),
+}
+
+impl Tray {
+    /// StatusNotifierItem where there is a host for it, otherwise XEmbed.
+    fn spawn(state: tray::State, tx: Sender<Msg>) -> Option<Tray> {
+        let sni = match sni::spawn(state.clone(), tx.clone()) {
+            Ok(handle) => return Some(Tray::Sni(handle)),
+            Err(e) => e,
+        };
+        if std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty()) {
+            match xembed::spawn(state, tx) {
+                Ok(handle) => return Some(Tray::Xembed(handle)),
+                Err(e) => eprintln!("usagetime-client: no XEmbed tray ({e})"),
+            }
+        }
+        eprintln!("usagetime-client: no system tray available ({sni}); running without an icon");
+        None
+    }
+
+    fn update(&self, state: tray::State) {
+        match self {
+            Tray::Sni(handle) => {
+                handle.update(move |t| t.state = state);
+            }
+            Tray::Xembed(handle) => handle.update(state),
+        }
+    }
+
+    fn shutdown(self) {
+        match self {
+            Tray::Sni(handle) => {
+                handle.shutdown();
+            }
+            Tray::Xembed(handle) => handle.shutdown(),
+        }
+    }
 }
 
 /// Where focus and idle changes come from.
@@ -84,7 +129,10 @@ pub struct App {
     handle: LoopHandle<'static, App>,
     server_ok: Option<bool>,
     spool: PathBuf,
-    tray: Option<ksni::blocking::Handle<tray::UsageTray>>,
+    tray: Option<Tray>,
+    tx: Sender<Msg>,
+    /// The "Configure…" page, while it is being served.
+    configure_url: Option<String>,
     stop: LoopSignal,
     exit: Exit,
 }
@@ -164,7 +212,8 @@ pub fn run(args: Args) -> Result<(), String> {
         })
         .map_err(|e| format!("timer: {e}"))?;
 
-    let tray = if args.tray { tray::spawn(&cfg, tx.clone()) } else { None };
+    let tray_state = tray::State { status: tray::Status::Tracking, server_ok: None, server_url: cfg.server_url.clone() };
+    let tray = if args.tray { Tray::spawn(tray_state, tx.clone()) } else { None };
 
     let now = now_ms();
     let spool = state_dir.join("spool.json");
@@ -189,6 +238,8 @@ pub fn run(args: Args) -> Result<(), String> {
         server_ok: None,
         spool,
         tray,
+        tx,
+        configure_url: None,
         stop: event_loop.get_signal(),
         exit: Exit::No,
     };
@@ -292,30 +343,35 @@ impl App {
 
     fn on_msg(&mut self, msg: Msg) {
         match msg {
-            Msg::TogglePause => {
+            Msg::Tray(Action::TogglePause) => {
                 let paused = !self.tracker.is_paused();
                 self.tracker.set_paused(now_ms(), paused);
                 self.update_tray();
                 self.flush();
             }
-            Msg::ToggleIncognito => {
-                let on = !self.cfg.track_incognito;
-                match config::save_track_incognito(&self.cfg_path, on) {
-                    Ok(()) => {
-                        // Applied in place: a restart would forget which windows are private.
-                        self.cfg.track_incognito = on;
-                        self.cfg_mtime = mtime(&self.cfg_path);
-                        if self.refocus(now_ms()) {
-                            self.flush_soon();
-                        }
-                        self.update_tray();
+            Msg::Tray(Action::Stats) => net::open(&net::stats_url(&self.cfg)),
+            Msg::Tray(Action::Configure) => self.configure(),
+            Msg::Tray(Action::Quit) => self.quit(Exit::Quit),
+            Msg::Configured(saved) => {
+                self.configure_url = None;
+                let same_server = saved.server_url == self.cfg.server_url && saved.token == self.cfg.token;
+                if same_server && saved.track_incognito == self.cfg.track_incognito {
+                    return;
+                }
+                if let Err(e) = config::save_configured(&self.cfg_path, &saved.server_url, &saved.token, saved.track_incognito) {
+                    eprintln!("usagetime-client: could not save settings: {e}");
+                } else if same_server {
+                    // Applied in place: a restart would forget which windows are private.
+                    self.cfg.track_incognito = saved.track_incognito;
+                    self.cfg_mtime = mtime(&self.cfg_path);
+                    if self.refocus(now_ms()) {
+                        self.flush_soon();
                     }
-                    Err(e) => eprintln!("usagetime-client: could not save settings: {e}"),
+                } else {
+                    eprintln!("usagetime-client: now reporting to {}, restarting", saved.server_url);
+                    self.quit(Exit::Restart);
                 }
             }
-            Msg::OpenDashboard => open(&self.cfg.server_url),
-            Msg::OpenSettings => open(&self.cfg_path.to_string_lossy()),
-            Msg::Quit => self.quit(Exit::Quit),
             Msg::Uploaded { sent, result } => {
                 self.in_flight = false;
                 match result {
@@ -341,6 +397,24 @@ impl App {
         }
     }
 
+    /// Open the settings page in the browser. It is served until it is saved,
+    /// so choosing "Configure…" again shows the same page.
+    fn configure(&mut self) {
+        if self.configure_url.is_none() {
+            let tx = self.tx.clone();
+            match configure::serve(&self.cfg, move |saved| drop(tx.send(Msg::Configured(saved)))) {
+                Ok(url) => self.configure_url = Some(url),
+                Err(e) => {
+                    eprintln!("usagetime-client: no settings page ({e}); opening the settings file instead");
+                    return net::open(&self.cfg_path.to_string_lossy());
+                }
+            }
+        }
+        if let Some(url) = &self.configure_url {
+            net::open(url);
+        }
+    }
+
     fn write_spool(&self, spans: &[Span]) {
         if let Ok(json) = serde_json::to_vec(spans) {
             let tmp = self.spool.with_extension("tmp");
@@ -359,12 +433,7 @@ impl App {
         } else {
             tray::Status::Tracking
         };
-        let (server_ok, track_incognito) = (self.server_ok, self.cfg.track_incognito);
-        tray.update(move |t| {
-            t.status = status;
-            t.server_ok = server_ok;
-            t.track_incognito = track_incognito;
-        });
+        tray.update(tray::State { status, server_ok: self.server_ok, server_url: self.cfg.server_url.clone() });
     }
 
     fn quit(&mut self, how: Exit) {
@@ -379,7 +448,7 @@ impl App {
         let events = self.tracker.pending(now);
         if !events.is_empty() {
             let req = IngestRequest { device: self.device.clone(), events };
-            match post(&agent(3), &self.cfg, &req) {
+            match Uploader::new(3).send(&self.cfg, &req) {
                 Ok(()) => {
                     let _ = fs::remove_file(&self.spool);
                 }
@@ -396,36 +465,13 @@ fn mtime(path: &std::path::Path) -> Option<SystemTime> {
     fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-fn open(target: &str) {
-    match std::process::Command::new("xdg-open").arg(target).spawn() {
-        Ok(mut child) => {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-        }
-        Err(e) => eprintln!("usagetime-client: could not open {target}: {e}"),
-    }
-}
-
-fn agent(timeout_secs: u64) -> ureq::Agent {
-    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(timeout_secs))).build().into()
-}
-
-fn post(agent: &ureq::Agent, cfg: &Config, req: &IngestRequest) -> Result<(), String> {
-    let mut call = agent.post(format!("{}/api/v1/ingest", cfg.server_url));
-    if !cfg.token.is_empty() {
-        call = call.header("Authorization", format!("Bearer {}", cfg.token));
-    }
-    call.send_json(req).map(|_| ()).map_err(|e| e.to_string())
-}
-
 fn spawn_uploader(cfg: Config, rx: mpsc::Receiver<IngestRequest>, tx: Sender<Msg>) {
     std::thread::Builder::new()
         .name("upload".into())
         .spawn(move || {
-            let agent = agent(15);
+            let mut uploader = Uploader::new(15);
             while let Ok(req) = rx.recv() {
-                let result = post(&agent, &cfg, &req);
+                let result = uploader.send(&cfg, &req);
                 if tx.send(Msg::Uploaded { sent: req.events, result }).is_err() {
                     break;
                 }

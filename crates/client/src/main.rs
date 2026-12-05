@@ -2,8 +2,11 @@
 //! compact activity spans to a UsageTime server.
 
 mod config;
+mod configure;
+mod net;
 mod privacy;
 mod tracker;
+mod tray;
 
 #[cfg(target_os = "linux")]
 mod linux;

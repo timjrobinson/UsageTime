@@ -53,14 +53,23 @@ does not touch your real data.
 
 ## The client
 
-Left-click the tray icon to open the dashboard; right-click for **Stop/Start
-tracking**, **Track private windows**, **Open dashboard**, **Settings…** and
-**Quit**. The icon is green while tracking, amber while you are away, grey when
-stopped. Without a tray (or with `--no-tray`) the client still tracks; open the
-dashboard in a browser instead.
+Click the tray icon for its menu:
 
-Settings live in `~/.config/usagetime/client.toml` (created on first run, and
-re-read automatically when saved):
+- **Stats** opens the server's dashboard in your browser. If the server needs
+  a token, the client hands its own to the page, so you are not asked for it.
+- **Configure…** opens a settings page, served by the client to your browser
+  only, with the server address (any URL), the token, and **Track private
+  windows**. Saving takes effect at once.
+- **Stop/Start tracking** and **Quit**.
+
+The icon is green while tracking, amber while you are away, grey when stopped.
+It shows up in trays that speak StatusNotifierItem (Waybar, KDE, GNOME with the
+AppIndicator extension) and, on X11, in the older XEmbed trays (i3bar, polybar,
+stalonetray, the Xfce panel). Without a tray (or with `--no-tray`) the client
+still tracks; open the dashboard in a browser instead.
+
+All settings live in `~/.config/usagetime/client.toml` (created on first run,
+and re-read automatically when saved):
 
 ```toml
 server_url = "http://127.0.0.1:7878"   # where to send data
@@ -74,7 +83,7 @@ ignore_apps = []                       # e.g. ["keepassxc"]
 ```
 
 **Private windows are not recorded** unless you turn `track_incognito` on
-(here or in the tray menu): time in them is a gap in the timeline, exactly as
+(here or under **Configure…**): time in them is a gap in the timeline, exactly as
 if tracking were stopped. Firefox and Edge label every private window, so they
 are always recognised. Chrome and other Chromium browsers only say so on the
 "New Incognito Tab" page; a window that has shown that page is treated as
@@ -90,7 +99,10 @@ flush timer fires — about 8 MB of memory and no measurable CPU while you work.
 server's own idle time is reset by games and video players that keep the screen
 on, so it cannot be trusted.) Each change is sent a few seconds after it
 happens, so the dashboard is live. If the server is unreachable, activity is
-buffered on disk and sent later. Time while the machine is suspended is not
+buffered on disk and sent later, so a laptop that leaves the network the server
+is on catches up when it returns. After a pause in contact the client first
+asks the address, without sending the token, whether it is a UsageTime server:
+on someone else's network the same address may be another machine. Time while the machine is suspended is not
 counted, and the idle timeout itself is back-dated so it counts as away rather
 than as time in the last window.
 
