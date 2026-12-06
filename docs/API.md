@@ -183,4 +183,6 @@ optional AI classifier (`ai.enabled`, `ai.provider` = `anthropic` | `openai`,
 `ai.base_url`, `ai.model`, `ai.api_key`, `ai.about_me`). The API key is
 write-only. Fields listed in `ai.from_env` are fixed by the server's
 `USAGETIME_AI_*` environment variables (see `usagetime-server --help`) and
-ignore what is saved here.
+ignore what is saved here. With the `openai` provider, `ai.model` may be
+empty or out of date: the server uses it when `GET <ai.base_url>/models`
+lists it, and otherwise the model that list shows as loaded.

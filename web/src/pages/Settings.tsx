@@ -102,10 +102,10 @@ function Ai(props: { settings: Settings; onSaved: (s: Settings) => void }) {
         </label>
         <label class="field">
           <span>Model</span>
-          <input type="text" value={ai.model} onInput={(e) => setAi({ ...ai, model: e.currentTarget.value })} placeholder={local ? "gpt-5.4-nano" : "claude-haiku-5-5"} disabled={pinned("model")} required />
+          <input type="text" value={ai.model} onInput={(e) => setAi({ ...ai, model: e.currentTarget.value })} placeholder={local ? "whatever the endpoint has loaded" : "claude-haiku-5-5"} disabled={pinned("model")} required={!local} />
           <small class="muted">
             {local
-              ? "The default is OpenAI's low-cost model. For a local model, enter its name (e.g. llama3.2) and set the API address below."
+              ? "The default is OpenAI's low-cost model. For a local model, set the API address below; if this name is empty or the endpoint no longer serves it, the model the endpoint has loaded is used."
               : "The default is the low-cost model, which is plenty for this job. claude-opus-5-5 is more accurate and costs more."}
           </small>
         </label>

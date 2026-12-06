@@ -277,6 +277,12 @@ USAGETIME_AI_MODEL=my-model
 USAGETIME_AI_ENABLED=true
 ```
 
+With an OpenAI-compatible endpoint the model name is a preference, not a
+requirement: before classifying, the server asks the endpoint what it serves
+(`GET <base>/models`). If the named model is not there, or no name is set, it
+uses the one the endpoint has loaded, so swapping the model on a local server
+does not stop classification. The server's log says when it does this.
+
 The bundled systemd unit reads these from `~/.config/usagetime/server.env`.
 
 ## For agents
